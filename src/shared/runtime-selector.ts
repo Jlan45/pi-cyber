@@ -14,10 +14,14 @@ const RUNTIME_SELECT_LIST_LAYOUT = {
 
 /** Sentinel value for the "add new environment" list item. */
 export const RUNTIME_ADD_ACTION = "__add__";
+/** Sentinel value for editing / testing / deleting existing environments. */
+export const RUNTIME_MANAGE_ACTION = "__manage__";
+export const RUNTIME_EDIT_PREFIX = "__edit__:";
 
 export type RuntimeSelectorResult =
   | { action: "select"; name: string }
   | { action: "add" }
+  | { action: "manage" }
   | { action: "cancel" };
 
 function envDescription(env: ExecutionEnvironment): string {
@@ -48,6 +52,13 @@ function buildItems(resolved: ResolvedExecution): SelectItem[] {
     label: "+ 新增环境",
     description: "添加 SSH / local 执行环境",
   });
+  if (resolved.environments.some((e) => e.type === "ssh" || e.name !== "local")) {
+    items.push({
+      value: RUNTIME_MANAGE_ACTION,
+      label: "✎ 编辑 / 测试 / 删除已有环境",
+      description: "修改 SSH 参数、测试连通性或删除配置",
+    });
+  }
   return items;
 }
 
@@ -56,8 +67,13 @@ function toResult(value: string | null | undefined): RuntimeSelectorResult {
   if (value === RUNTIME_ADD_ACTION || value.startsWith("+ 新增")) {
     return { action: "add" };
   }
+  if (value === RUNTIME_MANAGE_ACTION || value.startsWith("✎ 编辑")) {
+    return { action: "manage" };
+  }
   const name = value.split(" — ")[0]?.replace(/ \(active\)$/, "").trim();
-  if (!name || name === RUNTIME_ADD_ACTION) return { action: "cancel" };
+  if (!name || name === RUNTIME_ADD_ACTION || name === RUNTIME_MANAGE_ACTION) {
+    return { action: "cancel" };
+  }
   return { action: "select", name };
 }
 
@@ -76,6 +92,9 @@ export async function showRuntimeSelector(
         : `${e.name} — ${envDescription(e)}`,
     ),
     "+ 新增环境 — 添加 SSH / local 执行环境",
+    ...(resolved.environments.some((e) => e.type === "ssh" || e.name !== "local")
+      ? ["✎ 编辑 / 测试 / 删除已有环境 — 修改 SSH 参数、测试连通性或删除配置"]
+      : []),
   ];
   const value = await showSearchSelect(ctx, {
     title: "Select Runtime",

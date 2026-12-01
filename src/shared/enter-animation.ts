@@ -1,8 +1,9 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { makeCyberFramePainter } from "./cyber-theme.ts";
 import { CYBER_MODES, type CyberModeId } from "./mode.ts";
 
-const LOGO = [
+export const CYBER_ASCII_LOGO = [
   " ██████╗██╗   ██╗██████╗ ███████╗██████╗ ",
   "██╔════╝╚██╗ ██╔╝██╔══██╗██╔════╝██╔══██╗",
   "██║      ╚████╔╝ ██████╔╝█████╗  ██████╔╝",
@@ -24,6 +25,66 @@ const GLITCH = "░▒▓█#@*&%";
 
 const TOTAL_FRAMES = 48;
 const FRAME_MS = 1000 / 24;
+
+function fgAccent(theme: Theme | undefined, text: string): string {
+  if (!theme) return text;
+  try {
+    return theme.fg("accent", text);
+  } catch {
+    return text;
+  }
+}
+
+export function renderCyberGlitchLogoLine(
+  line: string,
+  reveal: number,
+  row: number,
+  frame: number,
+  seed: number,
+  theme?: Theme,
+): string {
+  const cols = Math.floor(line.length * reveal);
+  const isLight = theme?.appearance === "light";
+  let out = "";
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (i >= cols || ch === " ") {
+      out += " ";
+      continue;
+    }
+    const glitch = rand(seed, row * 97 + i + frame) < Math.max(0, 0.34 - frame * 0.015);
+    if (glitch) {
+      const g = GLITCH[Math.floor(rand(seed, row + i * 13 + frame) * GLITCH.length)]!;
+      out += isLight ? ansiRgb(18, 125, 90, g) : ansiRgb(0, 255, 190, g);
+    } else {
+      out += fgAccent(theme, ch);
+    }
+  }
+  return out;
+}
+
+export function renderCyberMatrixStrip(
+  width: number,
+  frame: number,
+  seed: number,
+  theme?: Theme,
+): string {
+  const isLight = theme?.appearance === "light";
+  let out = "";
+  for (let i = 0; i < width; i += 1) {
+    const phase = (frame + i * 3) % 16;
+    if (phase < 2) {
+      const ch = MATRIX[Math.floor(rand(seed, i * 31 + frame) * MATRIX.length)]!;
+      out += isLight ? ansiRgb(18, 125, 90, ch) : ansiRgb(150, 255, 210, ch);
+    } else if (phase < 6) {
+      const ch = MATRIX[Math.floor(rand(seed, i * 17 + frame * 3) * MATRIX.length)]!;
+      out += isLight ? ansiRgb(15, 95, 70, ch) : ansiRgb(0, 120, 90, ch);
+    } else {
+      out += " ";
+    }
+  }
+  return out;
+}
 
 /**
  * Full-screen-ish cyber boot overlay when entering a working mode (TUI only).
@@ -145,17 +206,24 @@ class CyberBootOverlay {
     const meta = CYBER_MODES[this.mode];
     const lines: string[] = [];
 
-    const border = (c: string) => th.fg("border", c);
+    const border = makeCyberFramePainter(th, this.mode);
     const row = (content: string) =>
       border("│") + padVisible(content, innerW) + border("│");
 
     lines.push(border(`╭${"─".repeat(innerW)}╮`));
-    lines.push(row(this.rainStrip(innerW)));
+    lines.push(row(renderCyberMatrixStrip(innerW, this.frame, this.seed, th)));
     lines.push(row(""));
 
     const reveal = Math.min(1, this.frame / 12);
-    for (let r = 0; r < LOGO.length; r++) {
-      lines.push(row(center(this.logoLine(LOGO[r]!, reveal, r, th), innerW)));
+    for (let r = 0; r < CYBER_ASCII_LOGO.length; r++) {
+      lines.push(
+        row(
+          center(
+            renderCyberGlitchLogoLine(CYBER_ASCII_LOGO[r]!, reveal, r, this.frame, this.seed, th),
+            innerW,
+          ),
+        ),
+      );
     }
 
     lines.push(row(""));
@@ -199,47 +267,12 @@ class CyberBootOverlay {
     }
 
     lines.push(row(th.fg("dim", center("Esc / Enter 跳过", innerW))));
-    lines.push(row(this.rainStrip(innerW)));
+    lines.push(row(renderCyberMatrixStrip(innerW, this.frame, this.seed, th)));
     lines.push(border(`╰${"─".repeat(innerW)}╯`));
 
     this.cachedWidth = width;
     this.cachedLines = lines;
     return lines;
-  }
-
-  private logoLine(line: string, reveal: number, row: number, th: Theme): string {
-    const cols = Math.floor(line.length * reveal);
-    let out = "";
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i]!;
-      if (i >= cols || ch === " ") {
-        out += " ";
-        continue;
-      }
-      const glitch = rand(this.seed, row * 97 + i + this.frame) < Math.max(0, 0.32 - this.frame * 0.012);
-      if (glitch) {
-        const g = GLITCH[Math.floor(rand(this.seed, row + i * 13 + this.frame) * GLITCH.length)]!;
-        out += ansiRgb(0, 255, 190, g);
-      } else {
-        out += th.fg("accent", ch);
-      }
-    }
-    return out;
-  }
-
-  private rainStrip(width: number): string {
-    let out = "";
-    for (let i = 0; i < width; i++) {
-      const phase = (this.frame + i * 3) % 16;
-      if (phase < 2) {
-        out += ansiRgb(160, 255, 220, MATRIX[Math.floor(rand(this.seed, i * 31 + this.frame) * MATRIX.length)]!);
-      } else if (phase < 6) {
-        out += ansiRgb(0, 120, 90, MATRIX[Math.floor(rand(this.seed, i * 17 + this.frame * 3) * MATRIX.length)]!);
-      } else {
-        out += " ";
-      }
-    }
-    return out;
   }
 }
 

@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { writeTextAtomic } from "./fs-atomic.ts";
 
 /** User-editable tool locations. Non-empty values override auto-detection. */
 export function getToolPathsFile(): string {
@@ -114,11 +115,30 @@ export function resolveToolPaths(): Record<string, string> {
   }
 
   if (!existsSync(file)) {
-    mkdirSync(dirname(file), { recursive: true });
     const seed: Record<string, string> = {};
     for (const key of Object.keys(detected)) seed[key] = merged[key] ?? "";
-    writeFileSync(file, `${JSON.stringify(seed, null, 2)}\n`, "utf8");
+    writeTextAtomic(file, `${JSON.stringify(seed, null, 2)}\n`);
   }
 
   return merged;
+}
+
+export function invalidateToolPathsCache(): void {
+  detectedCache = null;
+  brewCache.clear();
+}
+
+/**
+ * Merges user-edited path overrides into `tool-paths.json` atomically and clears detection caches.
+ */
+export function writeUserToolPaths(updates: Record<string, string>): string {
+  const file = getToolPathsFile();
+  const current = readUserPaths(file);
+  const next: Record<string, string> = { ...current };
+  for (const [k, v] of Object.entries(updates)) {
+    next[k] = v.trim();
+  }
+  writeTextAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
+  invalidateToolPathsCache();
+  return file;
 }

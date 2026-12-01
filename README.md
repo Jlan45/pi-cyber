@@ -30,12 +30,14 @@ pi-cyber/
 │   ├── engage.ts        # 一步进入：登记目标 + 建区 + 迁移会话
 │   ├── workspace.ts     # 统一工作区创建 / 会话迁移 / 布局
 │   ├── execution.ts     # 本机 / SSH 执行环境、主机密钥校验、SFTP 拉回
+│   ├── swarm/           # 多代理蜂群调度器、工作区黑板、模式护栏与只读 MCP 代理
 │   ├── tools.ts         # 通用 MCP 工具生命周期管理
 │   └── scope.ts         # scope.json 解析与越界检查
 ├── extensions/
 │   ├── core/            # /cyber 工作区总控 + 路径重定向
 │   ├── pentest/         # 渗透：scope 护栏、工具、prompt
 │   ├── reverse/         # 逆向：目标登记、工具、prompt
+│   ├── swarm/           # 蜂群协调器工具（swarm_*）与 /swarm 监控面板
 │   ├── attribution/
 │   └── remediation/
 ├── skills/
@@ -43,18 +45,43 @@ pi-cyber/
 └── tests/               # npm test
 ```
 
+## 快捷入口与热键（无需记忆命令）
+
+除保留所有斜杠命令外，现在默认支持对话式进入、样本拖入自动识别和热键控制台：
+
+- **自然语言直达（`cyber_enter`）**：直接说“对 `https://example.com` 做渗透评估”或“帮我分析 `./app.apk`”，模型会自动创建/绑定工作区、切换模式并推进后续步骤。
+- **拖入样本路径自动识别**：在输入框里粘贴或拖入二进制 / APK / IPA / DEX / JAR 路径（支持带引号或转义空格），回车确认一次即可自动进入逆向模式、登记样本并预启动推荐 MCP。
+- **全局热键 & 状态条**：进入 Cyber 模式后输入框上方会显示实时状态条（支持在 `Alt+C` 中切换「完整多行 / 紧凑单行」，并在 `~/.pi/agent/pi-cyber/settings.json` 通过 `animations: "first" | "always" | "off"` 和 `hudCompact` 配置）：
+  - `Alt+C`：打开统一 **Cyber Control Hub**（切换/新建项目、切换模式、切 Runtime、编辑 Scope、管理/检查 MCP、切换 HUD 布局与动画策略）
+  - `Alt+R`：渗透模式打开 Runtime 选择器（支持单屏表单新增/编辑/测试 SSH 连通性/删除，密码字段掩码显示并支持 `$ENV:VAR_NAME` 引用）；逆向模式打开 MCP 管理器（支持一键启停、切换当前分析样本、`check` 滚动诊断报告与编辑 `tool-paths.json`）
+  - `Alt+M`：快速在「渗透」与「逆向」模式间切换
+- **CLI 启动参数**：`pi -e . --cyber pentest` 或 `pi -e . --cyber reverse --cyber-target ./app.apk` 启动即就绪。
+
 ## 常用命令
 
 | 命令 | 作用 |
 |------|------|
-| `/cyber` | 两级选择器：先选项目，再选模式（可新建） |
+| `/cyber` | 播放开场动画后进入固定大小的 Cyber Console（项目预览、启动模式切换、新建项目与历史会话恢复） |
 | `/cyber <任务名>` | 直接创建工作区并迁移会话 |
 | `/cyber reverse <样本路径>` | 一步完成：建区（无工作区时）、登记样本、进入逆向模式 |
 | `/cyber pentest\|reverse` | 在当前工作区内切换模式 |
 | `/cyber off` | 退出工作模式（保留目录） |
 | `/pentest` / `/reverse` | 已进入工作模式后在两个模式间切换；`/reverse <路径>` 同时登记样本 |
-| `/runtime` | 仅渗透模式：选择执行环境，远程时接管 bash / `!` |
-| `/reverse-tools` | 仅逆向模式：手动管理逆向 MCP。模型自己用 `reverse_tool` 工具 |
+| `/runtime` | 仅渗透模式：选择或管理执行环境，远程时接管 bash / `!` |
+| `/reverse-tools` | 仅逆向模式：TUI 下无参直接打开 MCP 管理面板，或带子命令 `/reverse-tools [status \| check [name] \| start <name> \| stop <name> \| reload [name]]` |
+| `/swarm` | 渗透/逆向模式：打开实时分栏蜂群监控看板（Workers / Facts & 冲突 / Leads / Proposals 审批 / Runs 切换，`/swarm models` 直达模型配置） |
+
+## 多代理蜂群（Agent Swarm + 黑板协同）
+
+进入 `pentest` 或 `reverse` 模式后，主会话自动担任 **Coordinator**，可通过 `swarm_dispatch`、`swarm_status`、`swarm_blackboard`、`swarm_directive`、`swarm_cancel` 调度隔离执行的多视角 worker：
+
+- **蜂群模型指定（5 层优先级）**：`task.model` > `swarm_dispatch.default_model` > 工作区 `.cyber/swarm.json` > 全局 `~/.pi/agent/pi-cyber/swarm.json` > 主会话当前模型；支持按角色指定（如侦察/分诊用快模型，验证/子系统分析用强模型）与思考深度（`thinking_level`），未匹配时在 Digest 与 `swarm_status` 返回明确回退警告；可通过 `/swarm models` 或 `Alt+C` 居中弹窗图形化配置。
+
+- **黑板通信（`.cyber/swarm/<runId>/`）**：
+  - `events.jsonl`（Append-only 事件流：`fact` / `claim` / `release` / `lead` / `proposal` / `directive`）与 `snapshot.json`、`digest.md`、`workers/<workerId>/`。
+  - 同一 `key` 的事实自动去重并检测冲突；高开销探测前通过 `board_claim` 抢占带 TTL 的互斥锁；> 2KB 载荷自动溢出转存到 `workers/<id>/raw/`；通过工具有限游标做增量 delta 推送，无新事件时 0 token 开销。
+- **渗透蜂群（`pentest`）**：`recon-network` / `recon-web` / `surface-analyst` / `vuln-verifier` / `evidence-auditor`；硬性校验 `scope.json`（含 `allow_always` 非目标基础设施白名单）与 `sub_scope`、`quiet` 档自动限制并发为 1、复用共享 SSH 通道限流池与独立远端 `.swarm/<runId>/<workerId>/`、远程证据自动 SFTP 拉回核验。
+- **逆向蜂群（`reverse`）**：`triage-scout` / `layer-analyst` / `subsystem-analyst` / `algo-verifier`；**零重复拉起 MCP**，通过只读代理串行排队复用主会话的 Ghidra / IDA（含只读模板查询 `mcp__ida_pro__readonly_query`）/ Rizin / jadx / apk / ipa，禁止修改 `targets/` 或并行运行未知样本，符号重命名与注释修改一律提交为黑板 `proposal` 由 Coordinator 审核落地。
 
 ## 渗透模式要点
 
@@ -63,19 +90,22 @@ pi-cyber/
    - 全局默认：`~/.pi/agent/pi-cyber/execution.json`（`/runtime ssh lab root@host --global`）  
    - 工作区覆盖：`.cyber/execution.json`（同名覆盖 + `active`）  
    - 切换：`/runtime` 选择器，或 `/runtime use <name>` / `local`
-3. `pentest_set_scope` 写入授权范围（`in_scope` / `out_of_scope`）  
-4. 信息收集与安全评估（远程 SSH runtime 激活时，`bash`、`read`、`write`、`edit`、`ls`、`find`、`grep` 与 `!` / `!!` 全部直接在远端执行；不再注入本机 MCP）  
+3. `pentest_set_scope` 写入授权范围（`in_scope` / `out_of_scope` / `noise_profile`，默认 `balanced`；也可通过 `Alt+C` 切换 `quiet` / `balanced` / `aggressive` 噪音档位）  
+4. 信息收集与安全评估（远程 SSH runtime 激活时，`bash`、`read`、`write`、`edit`、`ls`、`find`、`grep` 与 `!` / `!!` 全部直接在远端执行；不再注入本机 MCP）：
+   - `bash` 输出自动包一层随机 nonce `[[PI_CYBER_DATA ...]]` 防 Prompt Injection，超大输出自动落盘到 `evidence/raw/`
+   - `quiet` 模式下高噪音扫描/爆破命令触发弹窗确认
+   - 结构化账本：`pentest_record_assets`（`pentest/assets.json`）、`pentest_record_coverage`（`pentest/coverage.jsonl`）、`pentest_record_finding`（`pentest/findings.json`，校验工作区证据文件 + 原文引证 + 5 轴证伪门控，支持复测）
 5. 如需将远端文件拉回本机 `evidence/` 留档，可用 `pentest_fetch` 通过 SFTP 拉回  
-6. 证据与报告写入工作区（本机或远端）
+6. 证据与报告写入工作区（可用 `pentest_render_report` 一键生成标准报告到 `reports/`）
 
 授权范围（`scope.json`）：
-- `pentest_set_scope` 写入 `in_scope` / `out_of_scope` 并注入系统提示词，由模型自行判断边界；框架侧不对 `bash` / `!` 做拦截或确认
+- `pentest_set_scope` 写入 `in_scope` / `out_of_scope` 并可通过 `Alt+C` 多字段表单编辑 `allow_always` 与 `enforcement`（`confirm` 默认越界弹窗确认 / `block` 硬拦截 / `prompt-only`）
 - 可用 `pentest_check_scope` 辅助核对目标（支持域名、通配符、IPv4/IPv6 与 CIDR）
 
 SSH 执行环境：
 - 主机密钥默认 `accept-new`：首次连接记下指纹（`~/.pi/agent/pi-cyber/known_hosts`，同时读 `~/.ssh/known_hosts`），之后密钥变了会拒绝连接。环境里可设 `hostKeyCheck` 为 `strict` 或 `off`
 - `execution.json` 无效时不会回退到本机，bash 和 `!` 会被直接拒绝并提示原因
-- `execution.json` 以 0600 权限写入；优先用 key 或 ssh-agent，密码是明文保存
+- `execution.json` 以 0600 权限原子写入；优先用 key 或 ssh-agent，密码与私钥口令支持 `$ENV:VAR_NAME` 引用环境变量避免明文落盘
 
 ## 逆向模式要点
 
@@ -84,12 +114,14 @@ SSH 执行环境：
 3. 模型用 `reverse_tool`（或你用 `/reverse-tools`）按类型启动 MCP：原生用 IDA / Ghidra / Rizin，APK 用 `apk`（smali）和 `jadx`（Java），IPA 用 `ipa`。`reverse_tool start` 会等到 MCP 连上或失败才返回；同一个工具重复 start 不会重启；`target` 参数可指定分析哪个已登记样本
    - `tools.json` 里 `mcp.timeout` 是单次请求超时，单位**秒**；`mcp.startupTimeoutSec` 是启动上限，超过就报失败
 4. 工具路径不写死在仓库里。首次启动会在 `~/.pi/agent/pi-cyber/tool-paths.json` 写入探测结果，改这个文件即可换 Ghidra、Java、Rizin、jadx jar 等位置
+5. 环境自检：在逆向模式里运行 `/reverse-tools check`（或单独检查某个工具 `/reverse-tools check ghidra`），或在仓库目录执行 `npm run check:mcp`，会真实拉起各逆向 MCP 并做 JSON-RPC 握手验证
 
 ## 开发
 
 ```bash
 npm run typecheck
 npm test
+npm run check:mcp
 ```
 
 ## 本地调试

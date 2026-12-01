@@ -1,10 +1,11 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI, McpServerConfig } from "@earendil-works/pi-coding-agent";
+import { checkCyberTools, formatMcpCheckReport, type McpCheckResult } from "./mcp-check.ts";
 import { getToolPathsFile, resolveToolPaths } from "./tool-paths.ts";
 
 export type CyberToolStatus = "stopped" | "starting" | "running" | "error";
-export type CyberToolAction = "status" | "start" | "stop" | "reload";
+export type CyberToolAction = "status" | "start" | "stop" | "reload" | "check";
 
 export interface CyberToolConfig {
   name: string;
@@ -107,6 +108,76 @@ function expandTemplate(
       return val ?? "";
     },
   );
+}
+
+/** Tool name prefix Pi assigns to an MCP server (`mcp__<sanitizedServer>__`). */
+export function mcpToolPrefix(serverName: string): string {
+  return `mcp__${serverName.replace(/[^A-Za-z0-9_]/g, "_")}__`;
+}
+
+/**
+ * Resolves a configured Cyber tool into an `McpServerConfig` with template vars & tool paths expanded.
+ */
+export function resolveCyberToolMcpConfig(
+  entry: CyberToolConfig,
+  configDir: string,
+  runtimeCtx: CyberToolRuntimeContext,
+  options?: { paths?: Record<string, string>; createToolDir?: boolean },
+): {
+  mcpConfig: McpServerConfig;
+  toolDir: string;
+  resolvedCommand: string;
+  requiresTarget: boolean;
+} {
+  const toolDir = join(runtimeCtx.workspaceDir, ".cyber-tools", entry.name);
+  if (options?.createToolDir !== false) {
+    mkdirSync(toolDir, { recursive: true });
+  }
+
+  const vars = buildTemplateVars(entry.name, runtimeCtx, toolDir, configDir);
+  const paths = options?.paths ?? resolveToolPaths();
+  const parsed = parseStartCommand(entry);
+  const requiresTarget =
+    parsed.command.includes("${targetPath}") ||
+    parsed.command.includes("${targetName}") ||
+    parsed.args.some((a) => a.includes("${targetPath}") || a.includes("${targetName}")) ||
+    Object.values(entry.env ?? {}).some(
+      (v) => v.includes("${targetPath}") || v.includes("${targetName}"),
+    );
+
+  const command = expandTemplate(parsed.command, vars, paths, entry.name, requiresTarget);
+  const args = parsed.args.map((arg) =>
+    expandTemplate(arg, vars, paths, entry.name, requiresTarget),
+  );
+
+  let env: Record<string, string> | undefined;
+  if (entry.env) {
+    env = {};
+    for (const [key, val] of Object.entries(entry.env)) {
+      env[key] = expandTemplate(val, vars, paths, entry.name, requiresTarget);
+    }
+  }
+
+  const cwd = entry.cwd
+    ? expandTemplate(entry.cwd, vars, paths, entry.name, requiresTarget)
+    : runtimeCtx.workspaceDir;
+
+  return {
+    mcpConfig: {
+      command,
+      args,
+      env,
+      cwd,
+      description: entry.description,
+      enabled: true,
+      exposure: entry.mcp?.exposure ?? "direct",
+      toolExposure: entry.mcp?.toolExposure,
+      timeout: entry.mcp?.timeout,
+    },
+    toolDir,
+    resolvedCommand: [command, ...args].join(" "),
+    requiresTarget,
+  };
 }
 
 /**
@@ -313,11 +384,21 @@ export class CyberToolManager {
     this.reloadConfigOnly();
   }
 
-  /** True when Pi has registered live MCP tools for this server (connection succeeded). */
+  getConfigPath(): string {
+    return this.configPath;
+  }
+
+  getConfigs(): CyberToolConfig[] {
+    return [...this.configs];
+  }
+
+  /** True when Pi has registered live (non-hidden) MCP tools for this server. */
   private hasLiveMcpTools(serverName: string): boolean {
-    const prefix = `mcp__${serverName}__`;
+    const prefix = mcpToolPrefix(serverName);
     try {
-      return this.pi.getAllTools().some((tool) => tool.name.startsWith(prefix));
+      return this.pi
+        .getAllTools()
+        .some((tool) => tool.name.startsWith(prefix) && tool.exposure !== "hidden");
     } catch {
       return false;
     }
@@ -435,50 +516,9 @@ export class CyberToolManager {
     entry: CyberToolConfig,
     runtimeCtx: CyberToolRuntimeContext,
   ): { mcpConfig: McpServerConfig; toolDir: string; resolvedCommand: string } {
-    const toolDir = join(runtimeCtx.workspaceDir, ".cyber-tools", entry.name);
-    mkdirSync(toolDir, { recursive: true });
-
-    const vars = buildTemplateVars(entry.name, runtimeCtx, toolDir, dirname(this.configPath));
-    const paths = resolveToolPaths();
-    const parsed = parseStartCommand(entry);
-    const requireTarget =
-      parsed.command.includes("${targetPath}") ||
-      parsed.command.includes("${targetName}") ||
-      parsed.args.some((a) => a.includes("${targetPath}") || a.includes("${targetName}")) ||
-      Object.values(entry.env ?? {}).some(
-        (v) => v.includes("${targetPath}") || v.includes("${targetName}"),
-      );
-
-    const command = expandTemplate(parsed.command, vars, paths, entry.name, requireTarget);
-    const args = parsed.args.map((arg) => expandTemplate(arg, vars, paths, entry.name, requireTarget));
-
-    let env: Record<string, string> | undefined;
-    if (entry.env) {
-      env = {};
-      for (const [key, val] of Object.entries(entry.env)) {
-        env[key] = expandTemplate(val, vars, paths, entry.name, requireTarget);
-      }
-    }
-
-    const cwd = entry.cwd
-      ? expandTemplate(entry.cwd, vars, paths, entry.name, requireTarget)
-      : runtimeCtx.workspaceDir;
-
-    return {
-      mcpConfig: {
-        command,
-        args,
-        env,
-        cwd,
-        description: entry.description,
-        enabled: true,
-        exposure: entry.mcp?.exposure ?? "direct",
-        toolExposure: entry.mcp?.toolExposure,
-        timeout: entry.mcp?.timeout,
-      },
-      toolDir,
-      resolvedCommand: [command, ...args].join(" "),
-    };
+    return resolveCyberToolMcpConfig(entry, dirname(this.configPath), runtimeCtx, {
+      createToolDir: true,
+    });
   }
 
   /**
@@ -549,11 +589,14 @@ export class CyberToolManager {
     return this.getStatusList(name)[0];
   }
 
-  /** Names of MCP tools Pi has exposed for this server. */
+  /** Names of live (non-hidden) MCP tools Pi has exposed for this server. */
   liveToolNames(name: string): string[] {
-    const prefix = `mcp__${name}__`;
+    const prefix = mcpToolPrefix(name);
     try {
-      return this.pi.getAllTools().map((tool) => tool.name).filter((toolName) => toolName.startsWith(prefix));
+      return this.pi
+        .getAllTools()
+        .filter((tool) => tool.name.startsWith(prefix) && tool.exposure !== "hidden")
+        .map((tool) => tool.name);
     } catch {
       return [];
     }
@@ -735,8 +778,9 @@ export async function executeToolLifecycleAction(
     signal?: AbortSignal;
     onUpdate?: (message: string) => void;
     onStop?: (name: string) => void;
+    timeoutSec?: number;
   },
-): Promise<{ text: string; tools: CyberToolStatusInfo[] }> {
+): Promise<{ text: string; tools: CyberToolStatusInfo[]; checkResults?: McpCheckResult[] }> {
   switch (action) {
     case "status": {
       const tools = manager.getStatusList(name);
@@ -763,13 +807,32 @@ export async function executeToolLifecycleAction(
       const tools = manager.reload(runtimeCtx, name);
       return { tools, text: formatToolsStatusText(tools) };
     }
+    case "check": {
+      const report = await checkCyberTools({
+        configPath: manager.getConfigPath(),
+        names: name ? [name] : undefined,
+        targetPath: runtimeCtx.targetPath,
+        timeoutSec: options?.timeoutSec,
+        signal: options?.signal,
+        onProgress: (ev) => {
+          if (ev.phase === "start") {
+            options?.onUpdate?.(`[${ev.index}/${ev.total}] 正在检查 ${ev.name}…`);
+          }
+        },
+      });
+      return {
+        tools: manager.getStatusList(name),
+        checkResults: report.results,
+        text: formatMcpCheckReport(report.results, { toolPathsFile: report.toolPathsFile }),
+      };
+    }
     default:
       throw new Error(`未知 action: ${String(action)}`);
   }
 }
 
 /** Shared slash-command handler for `/pentest-tools` and `/reverse-tools`. */
-export function handleToolsSlashCommand(
+export async function handleToolsSlashCommand(
   manager: CyberToolManager,
   args: string,
   runtimeCtx: CyberToolRuntimeContext,
@@ -779,8 +842,10 @@ export function handleToolsSlashCommand(
     notify: (message: string, type?: "info" | "warning" | "error") => void;
     onAfter?: () => void;
   },
-): void {
-  const [sub = "status", name] = args.trim().split(/\s+/);
+): Promise<void> {
+  const tokens = args.trim().split(/\s+/).filter(Boolean);
+  const sub = tokens[0] ?? "status";
+  const name = tokens[1];
   try {
     if (sub === "status") {
       options.onAfter?.();
@@ -797,9 +862,26 @@ export function handleToolsSlashCommand(
       const items = manager.reload(runtimeCtx, name);
       options.onAfter?.();
       options.notify(`已重载${options.label}工具配置:\n${formatToolsStatusText(items)}`, "info");
+    } else if (sub === "check") {
+      const targets = tokens.slice(1);
+      options.notify(
+        `正在检查${options.label} MCP 环境（真实拉起并握手${targets.length > 0 ? `: ${targets.join(", ")}` : ""}）…`,
+        "info",
+      );
+      const report = await checkCyberTools({
+        configPath: manager.getConfigPath(),
+        names: targets.length > 0 ? targets : undefined,
+        targetPath: runtimeCtx.targetPath,
+      });
+      options.onAfter?.();
+      const allOk = report.results.every((r) => r.ok);
+      options.notify(
+        formatMcpCheckReport(report.results, { toolPathsFile: report.toolPathsFile }),
+        allOk ? "info" : "warning",
+      );
     } else {
       options.notify(
-        `用法: /${options.commandName} [status | start <name> | stop <name> | reload [name]]`,
+        `用法: /${options.commandName} [status | check [name] | start <name> | stop <name> | reload [name]]`,
         "warning",
       );
     }

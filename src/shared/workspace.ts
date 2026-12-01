@@ -8,6 +8,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { writeTextAtomic } from "./fs-atomic.ts";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import {
@@ -163,7 +164,7 @@ export function readManifest(workspaceDir: string): CyberManifest | null {
 export function writeManifest(workspaceDir: string, manifest: CyberManifest): void {
   const dir = join(workspaceDir, ".cyber");
   mkdirSync(dir, { recursive: true });
-  writeFileSync(getManifestPath(workspaceDir), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  writeTextAtomic(getManifestPath(workspaceDir), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
 export function updateManifestActiveMode(
@@ -215,7 +216,7 @@ export function createCyberWorkspace(
   };
   writeManifest(workspaceDir, manifest);
 
-  writeFileSync(
+  writeTextAtomic(
     getScopePath(workspaceDir),
     `${JSON.stringify(
       {
@@ -228,7 +229,6 @@ export function createCyberWorkspace(
       null,
       2,
     )}\n`,
-    "utf8",
   );
 
   return {
@@ -433,13 +433,29 @@ export function formatWorkspaceSummary(ws: CyberWorkspaceState): string {
 /**
  * Prompt section describing the shared engagement workspace layout.
  */
-export function formatWorkspacePromptSection(ws: CyberWorkspaceState): string {
+export function formatWorkspacePromptSection(
+  ws: CyberWorkspaceState,
+  options?: { remoteCwd?: string; remoteHostLabel?: string },
+): string {
   const manifest = readManifest(ws.workspaceDir);
   const modeLabel = manifest?.activeMode ?? "未设置";
   const targets =
     manifest && manifest.targets.length > 0
       ? manifest.targets.map((t) => `- ${t.name}: ${t.path}`).join("\n")
       : "- (尚未登记目标资产)";
+
+  if (options?.remoteCwd) {
+    return [
+      "当前处于统一 Cyber 工作区（远程 SSH 执行面 + 本机控制面元数据）：",
+      `- 远程执行工作区 (Remote CWD): ${options.remoteCwd}${options.remoteHostLabel ? ` (${options.remoteHostLabel})` : ""}`,
+      `- 任务名称: ${ws.engagementName}`,
+      `- 当前模式: ${modeLabel}`,
+      "- 远程目录约定: evidence/ evidence/raw/ notes/ pentest/ reports/（均位于上述远程 CWD 内，bash/read/write/edit/ls/find/grep 的相对路径均以此为准）",
+      "- 本机控制面归档: scope.json 与 pentest/ 结构化台账由 pentest_* 工具自动维护（请勿在远程命令或文件工具中拼接本机路径）",
+      "已登记目标:",
+      targets,
+    ].join("\n");
+  }
 
   return [
     "当前处于统一 Cyber 工作区（一次任务/同一目标的上下文边界）：",

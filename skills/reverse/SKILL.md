@@ -11,9 +11,9 @@ description: 逆向模式主流程。拿到样本后按类型路由到 Ghidra、
 
 ## 1. 接入
 
-1. 确认当前是逆向模式，样本已在 `targets/`。没有就让用户用 `/reverse <路径>`，或调用 `reverse_add_target`。
+1. 若尚未进入逆向模式或登记样本，可直接调用 `cyber_enter`（`mode="reverse"`，传入 `target_path` 会自动登记样本并预启动推荐 MCP）；也可通过拖入路径确认或 `reverse_add_target` 登记到 `targets/`。
 2. 用 `file` 识别类型，再选一个主 MCP。路径以 `~/.pi/agent/pi-cyber/tool-paths.json` 为准，缺了就改这个文件，不要猜绝对路径。
-3. 按下表选好 MCP 后调用 `reverse_tool`，`action` 为 `start`，`name` 用表里的名字（IDA 是 `ida-pro`）。不要执行 `/reverse-tools`，那是给人用的命令。start 会等到 MCP 连上才返回，返回「启动成功」后 `mcp__<name>__*` 工具才可用，再去用 `reference`、`execute_python` 之类。返回失败就把原因告诉用户，不要重试同一条命令。同一工具已在运行时再次 start 不会重启；要换样本，传 `target`。Ghidra 若返回 `[NOT_READY]`，立刻调用一次 `ghidra_wait_ready`。
+3. 若主 MCP 尚未在后台预启动，按下面表调用 `reverse_tool`（`action="start"`，`name` 用表里的名字，IDA 是 `ida-pro`）。不要执行 `/reverse-tools`，那是给人用的命令或 `Alt+R` 面板。start 会等到 MCP 连上才返回；若启动失败，插件会自动附带 `check` 诊断结果，直接把真实原因告诉用户。同一工具已在运行时再次 start 不会重启；要换样本，传 `target`。Ghidra 若返回 `[NOT_READY]`，立刻调用一次 `ghidra_wait_ready`。
 
 | 类型 | 主 MCP | 接着做什么 |
 |------|--------|------------|
@@ -55,5 +55,19 @@ description: 逆向模式主流程。拿到样本后按类型路由到 Ghidra、
 ## 5. 结论
 
 能回答用户问题时，把结果写到 `reports/`：问题、结论、证据文件、未解决项。证据要能回溯到某次 MCP 或命令输出。没有证据就不要下确定性结论。
+
+## 6. 多代理蜂群协同（`swarm_dispatch`）
+
+当样本包含多模块、跨层结构（APK Java + native `.so`）或多段加密/协议逻辑时，主会话作为 Coordinator 可调用 `swarm_dispatch` 派发逆向 worker：
+
+| 角色 | 职责 | 说明 |
+|------|------|------|
+| `triage-scout` | 格式/架构/节区/加壳/导入导出/IOC 初筛 | 写黑板 `fact` 与拆解 `lead` |
+| `layer-analyst` | APK Java/Smali ↔ native `.so` 或 Mach-O 分层映射 | 发现跨层锚点并提交 `proposal` |
+| `subsystem-analyst` | 聚焦指定 `focus_area`（函数/类/协议）深度剖析 | 通过 `board_claim` 防重复反编译 |
+| `algo-verifier` | 在 `reverse/scripts/` 编写离线算法还原脚本 | 严禁直接执行 `targets/` 样本 |
+
+- **共享只读 MCP 代理**：worker 直接复用主会话已连上的 Ghidra / IDA / Rizin / jadx / apk / ipa（由协调队列限流，绝不重复拉起重型 MCP 进程）。
+- **只读与写提案原则**：重命名符号、加注释、打补丁等写操作在 worker 侧被屏蔽；worker 会通过 `board_post` 提交 `proposal`，汇总后由 Coordinator 审核并统一执行。动态执行（Frida/GDB）始终保留在串行主流程，不进入并行蜂群。
 
 阶段之间只补充新的决定。范围、样本路径和当前工具没变时，不要把整段上下文再复述一遍。

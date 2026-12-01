@@ -3,6 +3,13 @@
   "version": "0.1.0",
   "description": "Modular cybersecurity Pi package with working modes for pentest, reverse engineering, attribution, and remediation.",
   "type": "module",
+  "files": [
+    "extensions/",
+    "src/",
+    "skills/",
+    "prompts/",
+    "README.md"
+  ],
   "keywords": [
     "pi-package",
     "cybersecurity",
@@ -13,7 +20,8 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/"
+    "test": "node --test tests/",
+    "check:mcp": "node scripts/check-reverse-mcp.ts"
   },
   "peerDependencies": {
     "@earendil-works/pi-agent-core": "*",
@@ -27,6 +35,7 @@
       "./extensions/core/index.ts",
       "./extensions/pentest/index.ts",
       "./extensions/reverse/index.ts",
+      "./extensions/swarm/index.ts",
       "./extensions/attribution/index.ts",
       "./extensions/remediation/index.ts"
     ],

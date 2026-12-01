@@ -1,7 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, extname, join, posix, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import {
   getAgentDir,
   type BashOperations,
@@ -12,7 +12,8 @@ import {
   type WriteOperations,
 } from "@earendil-works/pi-coding-agent";
 import { Client, type ConnectConfig } from "ssh2";
-import { normalizeInputPath, quoteShellPath } from "./workspace.ts";
+import { writeTextAtomic } from "./fs-atomic.ts";
+import { normalizeInputPath, quoteShellPath, sanitizeWorkspaceName } from "./workspace.ts";
 
 export type ExecutionEnvType = "local" | "ssh";
 
@@ -239,13 +240,7 @@ export function readExecutionFile(path: string): ExecutionConfigFile | null {
 /** Execution files may hold passwords or passphrases: keep them private to the user. */
 export function writeExecutionFile(path: string, config: ExecutionConfigFile): void {
   const normalized = normalizeExecutionFile(config);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(normalized, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  try {
-    chmodSync(path, 0o600);
-  } catch {
-    // best effort (e.g. Windows)
-  }
+  writeTextAtomic(path, `${JSON.stringify(normalized, null, 2)}\n`, { mode: 0o600 });
 }
 
 function mergeEnvironments(
@@ -329,7 +324,19 @@ export function formatExecutionSummary(resolved: ResolvedExecution): string {
   return `${formatEnvironmentSummary(resolved.env)} [${resolved.source}]`;
 }
 
-export function formatExecutionPromptSection(resolved: ResolvedExecution): string {
+export interface RemoteEnvironmentInfo {
+  home: string;
+  cwd: string;
+  user?: string;
+  osSummary?: string;
+  shell?: string;
+  probed: boolean;
+}
+
+export function formatExecutionPromptSection(
+  resolved: ResolvedExecution,
+  remoteInfo?: RemoteEnvironmentInfo | null,
+): string {
   const lines: string[] = [];
 
   if (resolved.error) {
@@ -349,14 +356,29 @@ export function formatExecutionPromptSection(resolved: ResolvedExecution): strin
         ? `${user}@${resolved.env.target}`
         : resolved.env.target;
     const port = resolved.env.port && resolved.env.port !== 22 ? `:${resolved.env.port}` : "";
-    const cwd = resolved.env.remoteCwd ? `，远程工作目录 ${resolved.env.remoteCwd}` : "";
+    const effectiveCwd = remoteInfo?.cwd ?? resolved.env.remoteCwd;
+    const cwd = effectiveCwd ? `，远程工作目录 ${effectiveCwd}` : "";
     lines.push(
       "【强制】当前 Runtime = 远程 SSH，不是本机。",
       `所有 bash、read、write、edit、ls、find、grep 工具与用户 \`!\` / \`!!\` 命令一律直接在远程主机 ${host}${port} 上执行${cwd}（来源: ${resolved.source}，环境名: ${resolved.env.name}）。`,
-      "禁止假设命令或文件读写在本机运行；本机路径、本机 localhost、本机进程与本机网络均不适用。",
-      "渗透模式不注入本机 MCP；如需将远端产物拉回本机工作区 evidence/ 留档，可调用 `pentest_fetch`。",
+      "工具路由: bash / read / write / edit / ls / find / grep 均以远程 CWD 为默认当前目录；pentest_* 台账、Scope 与报告工具自动同步到本机控制面工作区。",
+      "禁止在远程命令或文件工具中传入本机路径（如 /Users/...）；本机 localhost、本机进程与本机网络均不适用。",
+      "渗透模式不注入本机 MCP；需要显式将远端产物拉回本机 evidence/ 时可调用 `pentest_fetch`。",
       "远程连接经 ssh2 复用，空闲约 5 分钟断开。",
     );
+    if (remoteInfo) {
+      lines.push(
+        "远程主机环境信息:",
+        `- Remote CWD: ${remoteInfo.cwd}`,
+        `- Remote $HOME: ${remoteInfo.home}`,
+        ...(remoteInfo.osSummary
+          ? [`- Remote OS/Arch: ${remoteInfo.osSummary}`]
+          : []),
+        ...(remoteInfo.user ? [`- Remote User: ${remoteInfo.user}`] : []),
+        ...(remoteInfo.shell ? [`- Remote Shell: ${remoteInfo.shell}`] : []),
+        ...(remoteInfo.probed ? [] : ["- (尚未连线探测，以上 CWD 为配置推算值)"]),
+      );
+    }
   } else {
     lines.push(
       "【强制】当前 Runtime = 本机 local。",
@@ -478,6 +500,22 @@ interface ConnectState {
   hostKeyError?: string;
 }
 
+/**
+ * Resolves secret fields supporting `$ENV:VAR_NAME` or `${ENV:VAR_NAME}` syntax
+ * so credentials don't need to be stored in plaintext JSON.
+ */
+export function resolveSecretValue(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const match = raw.trim().match(/^\$\{?ENV:([A-Za-z_][A-Za-z0-9_]*)\}?$/);
+  if (!match) return raw;
+  const varName = match[1]!;
+  const val = process.env[varName];
+  if (!val) {
+    throw new Error(`环境变量 ${varName} 未设置，无法完成 SSH 认证`);
+  }
+  return val;
+}
+
 function buildConnectConfig(
   env: SshExecutionEnv,
   localCwd: string,
@@ -523,13 +561,15 @@ function buildConnectConfig(
   }
 
   if (method === "password") {
-    if (!auth?.password) throw new Error(`SSH 环境 "${env.name}" 缺少 password`);
-    config.password = auth.password;
+    const resolvedPass = resolveSecretValue(auth?.password);
+    if (!resolvedPass) throw new Error(`SSH 环境 "${env.name}" 缺少 password`);
+    config.password = resolvedPass;
   } else if (method === "key" || auth?.identityFile) {
     if (!auth?.identityFile) throw new Error(`SSH 环境 "${env.name}" 缺少 identityFile`);
     const keyPath = resolveIdentityFile(auth.identityFile, localCwd);
     config.privateKey = readFileSync(keyPath);
-    if (auth.passphrase) config.passphrase = auth.passphrase;
+    const resolvedPassphrase = resolveSecretValue(auth.passphrase);
+    if (resolvedPassphrase) config.passphrase = resolvedPassphrase;
   } else {
     const sock = process.env.SSH_AUTH_SOCK;
     if (!sock) {
@@ -555,9 +595,20 @@ interface PooledSshClient {
   active: number;
   idleTimer?: ReturnType<typeof setTimeout>;
   remoteHome?: string;
+  ensuredDirs?: Set<string>;
+  remoteMeta?: { user?: string; osSummary?: string; shell?: string };
+  closed?: boolean;
 }
 
 const sshPool = new Map<string, PooledSshClient>();
+
+function closeSshClientSafely(client: Client): void {
+  try {
+    client.end();
+  } catch {
+    // ignore
+  }
+}
 
 function poolKey(env: SshExecutionEnv): string {
   const { host, username } = parseSshHostUser(env);
@@ -584,17 +635,14 @@ function scheduleIdleClose(entry: PooledSshClient): void {
   if (entry.active > 0) return;
   entry.idleTimer = setTimeout(() => {
     if (entry.active > 0) return;
-    if (sshPool.get(entry.key) === entry) sshPool.delete(entry.key);
-    try {
-      entry.client.end();
-    } catch {
-      // ignore
-    }
+    dropPoolEntry(entry);
+    closeSshClientSafely(entry.client);
   }, SSH_IDLE_MS);
   entry.idleTimer.unref?.();
 }
 
 function dropPoolEntry(entry: PooledSshClient): void {
+  entry.closed = true;
   clearIdleTimer(entry);
   if (sshPool.get(entry.key) === entry) sshPool.delete(entry.key);
 }
@@ -603,11 +651,8 @@ function dropPoolEntry(entry: PooledSshClient): void {
 export function closeAllSshConnections(): void {
   for (const entry of [...sshPool.values()]) {
     dropPoolEntry(entry);
-    try {
-      entry.client.end();
-    } catch {
-      // ignore
-    }
+    entry.ready.catch(() => {});
+    closeSshClientSafely(entry.client);
   }
   sshPool.clear();
 }
@@ -615,11 +660,11 @@ export function closeAllSshConnections(): void {
 async function acquireSshEntry(env: SshExecutionEnv, localCwd: string): Promise<PooledSshClient> {
   const key = poolKey(env);
   const existing = sshPool.get(key);
-  if (existing) {
+  if (existing && !existing.closed) {
     clearIdleTimer(existing);
     try {
       await existing.ready;
-      return existing;
+      if (!existing.closed) return existing;
     } catch {
       dropPoolEntry(existing);
     }
@@ -635,26 +680,44 @@ async function acquireSshEntry(env: SshExecutionEnv, localCwd: string): Promise<
   const state: ConnectState = {};
 
   entry.ready = new Promise<Client>((resolvePromise, reject) => {
-    const onReady = () => {
-      client.off("error", onConnectError);
+    let settled = false;
+    const resolveOnce = () => {
+      if (settled) return;
+      settled = true;
       resolvePromise(client);
     };
-    const onConnectError = (err: Error) => {
-      client.off("ready", onReady);
-      dropPoolEntry(entry);
+    const rejectOnce = (err: Error) => {
+      if (settled) return;
+      settled = true;
       reject(state.hostKeyError ? new Error(state.hostKeyError) : err);
     };
-    client.once("ready", onReady);
-    client.once("error", onConnectError);
-    client.on("close", () => dropPoolEntry(entry));
-    client.on("end", () => dropPoolEntry(entry));
+
+    // Keep a permanent error listener for the entire Client lifetime: ssh2 can emit multiple
+    // 'error' events during a failed handshake (e.g. socket/parse error followed by
+    // "Connection lost before handshake" on close) and also after 'ready' (ECONNRESET / keepalive).
+    client.on("error", (err: Error) => {
+      dropPoolEntry(entry);
+      rejectOnce(err);
+    });
+    client.once("ready", resolveOnce);
+    client.on("close", () => {
+      dropPoolEntry(entry);
+      rejectOnce(new Error("SSH 连接在握手完成前关闭"));
+    });
+    client.on("end", () => {
+      dropPoolEntry(entry);
+      rejectOnce(new Error("SSH 连接在握手完成前结束"));
+    });
+
     try {
       client.connect(buildConnectConfig(env, localCwd, state));
     } catch (err) {
       dropPoolEntry(entry);
-      reject(err instanceof Error ? err : new Error(String(err)));
+      rejectOnce(err instanceof Error ? err : new Error(String(err)));
     }
   });
+  // Prevent UnhandledPromiseRejection if the entry is dropped/closed when nobody is awaiting it.
+  entry.ready.catch(() => {});
 
   sshPool.set(key, entry);
   await entry.ready;
@@ -682,11 +745,8 @@ function discardPooled(env: SshExecutionEnv): void {
   const stale = sshPool.get(poolKey(env));
   if (!stale) return;
   dropPoolEntry(stale);
-  try {
-    stale.client.end();
-  } catch {
-    // ignore
-  }
+  stale.ready.catch(() => {});
+  closeSshClientSafely(stale.client);
 }
 
 // ---------------------------------------------------------------------------
@@ -783,6 +843,7 @@ function execOnClient(
 
       stream.on("data", onData);
       stream.stderr.on("data", onData);
+      stream.stderr.on("error", () => {});
       stream.on("close", (code: number | null) => {
         if (signal?.aborted) {
           finish(() => reject(new Error("aborted")));
@@ -808,6 +869,8 @@ export function createSshBashOperations(
   options?: {
     localWorkspaceDirs?: string[];
     localCwd?: string;
+    workspaceSlug?: string;
+    remoteCwdOverride?: string;
   },
 ): BashOperations {
   const localDirs = options?.localWorkspaceDirs ?? [];
@@ -815,13 +878,13 @@ export function createSshBashOperations(
 
   return {
     exec: async (command, _cwd, execOptions) => {
-      const stripped = stripLeadingLocalCd(command, localDirs);
-      const remoteBody = env.remoteCwd
-        ? `cd ${quoteRemotePath(env.remoteCwd)} && ${stripped}`
-        : stripped;
-
-      const attempt = () =>
-        withSshClient(env, localCwd, (client) => execOnClient(client, remoteBody, execOptions));
+      const attempt = async () => {
+        const base = await getRemoteBaseInfo(env, localCwd, options?.workspaceSlug);
+        const targetCwd = options?.remoteCwdOverride ?? base.cwd;
+        const rewritten = rewriteLocalPathsForRemoteCommand(command, localDirs, targetCwd);
+        const remoteBody = `mkdir -p ${quoteShellPath(targetCwd)} && cd ${quoteShellPath(targetCwd)} && ${rewritten}`;
+        return withSshClient(env, localCwd, (client) => execOnClient(client, remoteBody, execOptions));
+      };
 
       try {
         return await attempt();
@@ -864,19 +927,27 @@ export async function fetchRemotePath(
   env: SshExecutionEnv,
   remotePath: string,
   localDest: string,
-  options?: { localCwd?: string; signal?: AbortSignal },
+  options?: {
+    localCwd?: string;
+    signal?: AbortSignal;
+    workspaceSlug?: string;
+    remoteBaseCwd?: string;
+    localWorkspaceDirs?: string[];
+  },
 ): Promise<FetchResult> {
   const localCwd = options?.localCwd ?? process.cwd();
   return withSshClient(env, localCwd, async (client) => {
     const sftp = await sftpCall<import("ssh2").SFTPWrapper>((done) => client.sftp(done));
+    sftp.on("error", () => {});
     try {
       const home = await sftpCall<string>((done) => sftp.realpath(".", done));
-      const expand = (p: string) =>
-        p === "~" ? home : p.startsWith("~/") ? posix.join(home, p.slice(2)) : p;
-      const base = expand(env.remoteCwd ?? home);
-      const start = posix.isAbsolute(expand(remotePath))
-        ? posix.normalize(expand(remotePath))
-        : posix.join(base, expand(remotePath));
+      const baseCwd =
+        options?.remoteBaseCwd ?? resolveRemoteWorkspaceCwd(env.remoteCwd, home, options?.workspaceSlug);
+      const start = resolveRemoteToolPath(
+        remotePath,
+        { home, cwd: baseCwd },
+        options?.localWorkspaceDirs ?? [],
+      );
 
       let files = 0;
       let bytes = 0;
@@ -968,6 +1039,7 @@ async function withSftp<T>(
   clearIdleTimer(entry);
   try {
     const sftp = await sftpCall<import("ssh2").SFTPWrapper>((done) => entry.client.sftp(done));
+    sftp.on("error", () => {});
     try {
       return await fn(sftp, entry);
     } finally {
@@ -990,21 +1062,273 @@ export function expandRemoteTilde(rawPath: string, remoteHome: string): string {
   return trimmed;
 }
 
-/** Resolves remote `$HOME` and effective `remoteCwd` over SFTP (cached per connection). */
+/**
+ * Computes effective remote workspace CWD from configured `remoteCwd`, `$HOME`, and workspace slug.
+ */
+export function resolveRemoteWorkspaceCwd(
+  remoteCwd: string | undefined,
+  remoteHome: string,
+  workspaceSlug?: string,
+): string {
+  const trimmed = remoteCwd?.trim();
+  if (trimmed) {
+    const expanded = expandRemoteTilde(trimmed, remoteHome).replace(/\\/g, "/");
+    return posix.isAbsolute(expanded)
+      ? posix.normalize(expanded)
+      : posix.normalize(posix.join(remoteHome, expanded));
+  }
+  const slug = workspaceSlug?.trim();
+  if (slug) {
+    return posix.join(remoteHome, ".pi-cyber", "workspaces", sanitizeWorkspaceName(slug));
+  }
+  return remoteHome;
+}
+
+/**
+ * Zero-I/O preview of remote `$HOME` and CWD before connecting over SSH.
+ */
+export function previewRemoteEnvironmentInfo(
+  env: SshExecutionEnv,
+  workspaceSlug?: string,
+): RemoteEnvironmentInfo {
+  const { username } = parseSshHostUser(env);
+  const home = username === "root" ? "/root" : `/home/${username}`;
+  return {
+    home,
+    cwd: resolveRemoteWorkspaceCwd(env.remoteCwd, home, workspaceSlug),
+    user: username,
+    probed: false,
+  };
+}
+
+/**
+ * Wraps ExtensionContext with `cwd` overridden to `remoteCwd` so built-in pi tools evaluate
+ * `ctx?.cwd || cwd` against the remote workspace instead of the host cwd.
+ */
+export function withRemoteCwdContext<T extends { cwd: string }>(ctx: T, remoteCwd: string): T;
+export function withRemoteCwdContext<T extends { cwd: string }>(
+  ctx: T | undefined,
+  remoteCwd: string,
+): T | undefined;
+export function withRemoteCwdContext<T extends { cwd: string }>(
+  ctx: T | undefined,
+  remoteCwd: string,
+): T | undefined {
+  if (!ctx) return undefined;
+  return Object.create(ctx, {
+    cwd: { value: remoteCwd, writable: true, enumerable: true, configurable: true },
+  }) as T;
+}
+
+function normalizedLocalWorkspaceCandidates(localDirs: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const add = (value: string) => {
+    const trimmed = value.trim().replace(/[/\\]+$/, "");
+    if (trimmed.length > 1) seen.add(trimmed);
+  };
+  for (const dir of localDirs) {
+    if (!dir) continue;
+    add(dir);
+    try {
+      add(resolve(dir));
+    } catch {
+      // ignore
+    }
+  }
+  return [...seen].sort((a, b) => b.length - a.length);
+}
+
+/**
+ * Maps an accidental local cyber workspace path (or prefix) to its corresponding remote CWD path.
+ */
+export function mapLocalWorkspacePathToRemote(
+  rawPath: string,
+  localDirs: readonly string[],
+  remoteCwd: string,
+): string | null {
+  const cleaned = rawPath.trim().replace(/[/\\]+$/, (m) => (rawPath.trim().length > 1 ? "" : m));
+  const candidates = normalizedLocalWorkspaceCandidates(localDirs);
+  const remoteBase = remoteCwd.replace(/\/+$/, "") || "/";
+
+  for (const dir of candidates) {
+    if (cleaned === dir) return remoteBase;
+    if (rawPath.startsWith(`${dir}/`) || rawPath.startsWith(`${dir}\\`)) {
+      const rel = rawPath.slice(dir.length + 1).replace(/\\/g, "/");
+      return rel ? posix.join(remoteBase, rel) : remoteBase;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves a tool file/directory parameter for SSH operations against `remoteBase` and translates
+ * accidental local workspace paths to `remoteBase.cwd`.
+ */
+export function resolveRemoteToolPath(
+  rawPath: string | undefined,
+  remoteBase: RemoteBaseInfo,
+  localDirs: readonly string[] = [],
+): string {
+  if (!rawPath) return remoteBase.cwd;
+  let cleaned = rawPath.trim();
+  if (cleaned.startsWith("@")) cleaned = cleaned.slice(1).trim();
+  if (!cleaned || cleaned === ".") return remoteBase.cwd;
+
+  const mapped = mapLocalWorkspacePathToRemote(cleaned, localDirs, remoteBase.cwd);
+  if (mapped !== null) return mapped;
+
+  const expanded = expandRemoteTilde(cleaned, remoteBase.home).replace(/\\/g, "/");
+  return posix.isAbsolute(expanded)
+    ? posix.normalize(expanded)
+    : posix.resolve(remoteBase.cwd, expanded);
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Strips leading `cd <localWs> &&` and rewrites inline `<localWs>` references to `remoteCwd`.
+ */
+export function rewriteLocalPathsForRemoteCommand(
+  command: string,
+  localDirs: string[],
+  remoteCwd: string,
+): string {
+  let out = stripLeadingLocalCd(command, localDirs);
+  const candidates = normalizedLocalWorkspaceCandidates(localDirs);
+  const remoteBase = remoteCwd.replace(/\/+$/, "") || "/";
+
+  for (const dir of candidates) {
+    const escaped = escapeRegExp(dir);
+    out = out.replace(
+      new RegExp(`(?<=^|[\\s'"\`=:(;|&])${escaped}/`, "g"),
+      `${remoteBase === "/" ? "" : remoteBase}/`,
+    );
+    out = out.replace(
+      new RegExp(`(?<=^|[\\s'"\`=:(;|&])${escaped}(?=$|[\\s'"\`;&|)>])`, "g"),
+      remoteCwd,
+    );
+  }
+  return out;
+}
+
+/** Resolves remote `$HOME` and effective `remoteCwd` over SFTP, ensuring workspace directories exist. */
 export async function getRemoteBaseInfo(
   env: SshExecutionEnv,
   localCwd: string = process.cwd(),
+  workspaceSlug?: string,
 ): Promise<RemoteBaseInfo> {
   return withSftp(env, localCwd, async (sftp, entry) => {
     if (!entry.remoteHome) {
       entry.remoteHome = await sftpCall<string>((done) => sftp.realpath(".", done));
     }
     const home = entry.remoteHome;
-    if (!env.remoteCwd) return { home, cwd: home };
-    const expanded = expandRemoteTilde(env.remoteCwd, home);
-    const cwd = posix.isAbsolute(expanded) ? posix.normalize(expanded) : posix.join(home, expanded);
+    const cwd = resolveRemoteWorkspaceCwd(env.remoteCwd, home, workspaceSlug);
+    entry.ensuredDirs ??= new Set();
+    const ensureKey = `${cwd}|${workspaceSlug ? "ws" : "bare"}`;
+    if (!entry.ensuredDirs.has(ensureKey)) {
+      await mkdirSftpRecursive(sftp, cwd);
+      if (workspaceSlug) {
+        for (const sub of ["evidence/raw", "pentest", "notes", "reports"]) {
+          await mkdirSftpRecursive(sftp, posix.join(cwd, sub));
+        }
+      }
+      entry.ensuredDirs.add(ensureKey);
+    }
     return { home, cwd };
   });
+}
+
+/**
+ * Probes remote `$HOME`, effective CWD, OS/kernel/arch, user, and shell over SSH (cached per pool
+ * entry). Never throws: falls back to configured preview metadata on timeout or disconnect.
+ */
+export async function probeRemoteEnvironment(
+  env: SshExecutionEnv,
+  options?: { localCwd?: string; workspaceSlug?: string; timeoutMs?: number },
+): Promise<RemoteEnvironmentInfo> {
+  const timeoutMs = Math.max(500, options?.timeoutMs ?? 4000);
+  const localCwd = options?.localCwd ?? process.cwd();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const runProbe = async (): Promise<RemoteEnvironmentInfo> => {
+    const base = await getRemoteBaseInfo(env, localCwd, options?.workspaceSlug);
+    const entry = sshPool.get(poolKey(env));
+    if (entry?.remoteMeta) {
+      return { home: base.home, cwd: base.cwd, ...entry.remoteMeta, probed: true };
+    }
+    const chunks: Buffer[] = [];
+    const probeCmd =
+      'uname -srm 2>/dev/null || echo unknown; id -un 2>/dev/null || echo ""; printf "%s\\n" "${SHELL:-/bin/sh}"';
+    await withSshClient(env, localCwd, (client) =>
+      execOnClient(client, probeCmd, {
+        onData: (d) => chunks.push(d),
+        timeout: Math.max(1, Math.ceil(timeoutMs / 1000)),
+      }),
+    );
+    const lines = Buffer.concat(chunks)
+      .toString("utf8")
+      .split(/\r?\n/)
+      .map((l) => l.trim());
+    const meta = {
+      osSummary: lines[0] || undefined,
+      user: lines[1] || parseSshHostUser(env).username,
+      shell: lines[2] || undefined,
+    };
+    const activeEntry = sshPool.get(poolKey(env));
+    if (activeEntry) activeEntry.remoteMeta = meta;
+    return { home: base.home, cwd: base.cwd, ...meta, probed: true };
+  };
+
+  try {
+    return await Promise.race([
+      runProbe(),
+      new Promise<RemoteEnvironmentInfo>((resolveTimeout) => {
+        timer = setTimeout(() => {
+          resolveTimeout(previewRemoteEnvironmentInfo(env, options?.workspaceSlug));
+        }, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } catch {
+    return previewRemoteEnvironmentInfo(env, options?.workspaceSlug);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Best-effort SFTP mirror of workspace-relative artifacts (spilled logs, reports) into remote CWD.
+ */
+export async function mirrorWorkspaceFileToRemote(options: {
+  env: SshExecutionEnv;
+  relPath: string;
+  content: string;
+  localCwd?: string;
+  workspaceSlug?: string;
+}): Promise<string | null> {
+  const posixRel = options.relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!posixRel) return null;
+  try {
+    const localCwd = options.localCwd ?? process.cwd();
+    return await withSftp(options.env, localCwd, async (sftp, entry) => {
+      if (!entry.remoteHome) {
+        entry.remoteHome = await sftpCall<string>((done) => sftp.realpath(".", done));
+      }
+      const cwd = resolveRemoteWorkspaceCwd(
+        options.env.remoteCwd,
+        entry.remoteHome,
+        options.workspaceSlug,
+      );
+      const remotePath = posix.join(cwd, posixRel);
+      await mkdirSftpRecursive(sftp, posix.dirname(remotePath));
+      await writeSftpFile(sftp, remotePath, options.content);
+      return remotePath;
+    });
+  } catch {
+    return null;
+  }
 }
 
 function readSftpFileBuffer(sftp: import("ssh2").SFTPWrapper, remotePath: string): Promise<Buffer> {
@@ -1240,14 +1564,21 @@ export async function executeRemoteGrep(
     context?: number;
     limit?: number;
   },
-  options?: { localCwd?: string; signal?: AbortSignal },
+  options?: {
+    localCwd?: string;
+    signal?: AbortSignal;
+    workspaceSlug?: string;
+    remoteBaseCwd?: string;
+    localWorkspaceDirs?: string[];
+  },
 ): Promise<{ output: string; exitCode: number | null }> {
   const localCwd = options?.localCwd ?? process.cwd();
-  const base = await getRemoteBaseInfo(env, localCwd);
-  const rawTarget = params.path ? expandRemoteTilde(params.path, base.home) : base.cwd;
-  const target = posix.isAbsolute(rawTarget)
-    ? posix.normalize(rawTarget)
-    : posix.resolve(base.cwd, rawTarget);
+  const base = await getRemoteBaseInfo(env, localCwd, options?.workspaceSlug);
+  const target = resolveRemoteToolPath(
+    params.path,
+    { home: base.home, cwd: options?.remoteBaseCwd ?? base.cwd },
+    options?.localWorkspaceDirs ?? [],
+  );
 
   const limit = Math.max(1, Math.min(params.limit ?? 100, 1000));
   const rgFlags = ["-n", "--no-heading", "--color=never"];
@@ -1282,4 +1613,107 @@ export async function executeRemoteGrep(
     output: Buffer.concat(chunks).toString("utf8"),
     exitCode: res.exitCode,
   };
+}
+
+/**
+ * Tests SSH connectivity and returns remote OS/user summary + latency.
+ */
+export async function testSshConnection(
+  env: SshExecutionEnv,
+  localCwd: string = process.cwd(),
+): Promise<{ ok: boolean; detail: string; latencyMs: number }> {
+  const start = Date.now();
+  try {
+    const chunks: Buffer[] = [];
+    const res = await withSshClient(env, localCwd, (client) =>
+      execOnClient(client, "uname -sr && id -un", {
+        onData: (d) => chunks.push(d),
+        timeout: 10,
+      }),
+    );
+    const latencyMs = Date.now() - start;
+    const lines = Buffer.concat(chunks)
+      .toString("utf8")
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (res.exitCode !== 0 && lines.length === 0) {
+      return { ok: false, detail: `连接失败 (exit=${res.exitCode ?? "?"})`, latencyMs };
+    }
+    const { host, username } = parseSshHostUser(env);
+    const osName = lines[0] ?? "remote";
+    const remoteUser = lines[1] ?? username;
+    return {
+      ok: true,
+      detail: `${remoteUser}@${host} · ${osName} (${latencyMs}ms)`,
+      latencyMs,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      detail: err instanceof Error ? err.message : String(err),
+      latencyMs: Date.now() - start,
+    };
+  }
+}
+
+/**
+ * When SSH runtime is active and a finding's `evidence_path` only exists on the remote host,
+ * automatically fetches it via SFTP into `<workspaceDir>/evidence/remote/` so `recordPentestFinding`
+ * can verify verbatim quotes locally.
+ */
+export async function ensureLocalPentestEvidence(options: {
+  workspaceDir: string;
+  evidencePath: string;
+  sshEnv: SshExecutionEnv | null;
+  remoteBaseDirs?: string[];
+  localCwd?: string;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const trimmed = options.evidencePath.trim();
+  if (!trimmed) return options.evidencePath;
+
+  const absLocal = isAbsolute(trimmed) ? resolve(trimmed) : resolve(options.workspaceDir, trimmed);
+  const relLocal = relative(options.workspaceDir, absLocal);
+  const insideWorkspace = !relLocal.startsWith("..") && !isAbsolute(relLocal);
+  if (insideWorkspace && existsSync(absLocal)) {
+    return trimmed;
+  }
+
+  if (!options.sshEnv) {
+    return trimmed;
+  }
+
+  const candidates: string[] = [];
+  if (!posix.isAbsolute(trimmed) && !trimmed.startsWith("~/") && options.remoteBaseDirs) {
+    for (const dir of options.remoteBaseDirs) {
+      if (dir) candidates.push(posix.join(dir, trimmed));
+    }
+  }
+  candidates.push(trimmed);
+
+  const safeName = sanitizeWorkspaceName(basename(trimmed.replace(/\/+$/, "")) || "evidence");
+  const remoteDir = join(options.workspaceDir, "evidence", "remote");
+  let dest = join(remoteDir, `${Date.now()}-${safeName}`);
+  for (let n = 2; existsSync(dest); n += 1) {
+    dest = join(remoteDir, `${Date.now()}-${safeName}-${n}`);
+  }
+
+  const workspaceSlug = basename(options.workspaceDir);
+  for (const remoteCandidate of candidates) {
+    try {
+      const fetched = await fetchRemotePath(options.sshEnv, remoteCandidate, dest, {
+        localCwd: options.localCwd ?? options.workspaceDir,
+        signal: options.signal,
+        workspaceSlug,
+        localWorkspaceDirs: [options.workspaceDir],
+      });
+      return relative(options.workspaceDir, fetched.localPath);
+    } catch {
+      // try next candidate
+    }
+  }
+
+  return trimmed;
 }

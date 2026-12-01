@@ -1,6 +1,18 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { isIPv6 } from "node:net";
+import { writeTextAtomic } from "./fs-atomic.ts";
 import { getScopePath } from "./workspace.ts";
+
+export type NoiseProfile = "quiet" | "balanced" | "aggressive";
+export type ScopeEnforcement = "confirm" | "block" | "prompt-only";
+
+export function isNoiseProfile(value: unknown): value is NoiseProfile {
+  return value === "quiet" || value === "balanced" || value === "aggressive";
+}
+
+export function isScopeEnforcement(value: unknown): value is ScopeEnforcement {
+  return value === "confirm" || value === "block" || value === "prompt-only";
+}
 
 export interface CyberScope {
   engagement: string;
@@ -8,6 +20,10 @@ export interface CyberScope {
   in_scope: string[];
   out_of_scope: string[];
   notes: string;
+  /** Operational noise/rate profile for pentest scanners (`quiet` | `balanced` | `aggressive`). */
+  noise_profile?: NoiseProfile;
+  /** Main-session bash scope enforcement mode (`confirm` | `block` | `prompt-only`). */
+  enforcement?: ScopeEnforcement;
   /**
    * Hosts the guard never blocks: package mirrors, github, tool download sites. They are not
    * targets. Edit scope.json by hand; `pentest_set_scope` keeps the list as it is.
@@ -50,6 +66,8 @@ export function readScope(workspaceDir: string): CyberScope {
         ? parsed.out_of_scope.filter((x): x is string => typeof x === "string")
         : [],
       notes: typeof parsed.notes === "string" ? parsed.notes : "",
+      ...(isNoiseProfile(parsed.noise_profile) ? { noise_profile: parsed.noise_profile } : {}),
+      ...(isScopeEnforcement(parsed.enforcement) ? { enforcement: parsed.enforcement } : {}),
       ...(Array.isArray(parsed.allow_always)
         ? {
             allow_always: parsed.allow_always.filter((x): x is string => typeof x === "string"),
@@ -62,7 +80,7 @@ export function readScope(workspaceDir: string): CyberScope {
 }
 
 export function writeScope(workspaceDir: string, scope: CyberScope): void {
-  writeFileSync(getScopePath(workspaceDir), `${JSON.stringify(scope, null, 2)}\n`, "utf8");
+  writeTextAtomic(getScopePath(workspaceDir), `${JSON.stringify(scope, null, 2)}\n`);
 }
 
 /**
@@ -230,6 +248,44 @@ export function isInScope(scope: CyberScope, target: string): boolean {
 }
 
 /**
+ * Returns true if `target` matches `scope.allow_always` (e.g. GitHub, package mirrors)
+ * and is NOT explicitly excluded in `out_of_scope`. Does not treat it as an `in_scope` asset.
+ */
+export function isAllowedAlways(scope: CyberScope, target: string): boolean {
+  const allowList = scope.allow_always;
+  if (!allowList || allowList.length === 0) return false;
+
+  const cidrTarget = parseCidr(target);
+  if (cidrTarget) {
+    for (const pattern of scope.out_of_scope) {
+      const range = patternRange(pattern);
+      if (range && cidrOverlaps(range, cidrTarget)) return false;
+    }
+    for (const pattern of allowList) {
+      const range = patternRange(pattern);
+      if (range && cidrContains(range, cidrTarget)) return true;
+    }
+    return false;
+  }
+
+  const host = extractHost(target);
+  if (!host) return false;
+
+  const lowerTarget = target.toLowerCase();
+  for (const pattern of scope.out_of_scope) {
+    if (matchPattern(host, pattern) || matchPattern(lowerTarget, pattern.toLowerCase())) {
+      return false;
+    }
+  }
+  for (const pattern of allowList) {
+    if (matchPattern(host, pattern) || matchPattern(lowerTarget, pattern.toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Last labels that are really file extensions. Hosts ending in these are treated as file names,
  * not targets. A few collide with country TLDs (.py .sh .md .rs .so); a host on those is still
  * checked when written as a URL (http://x.sh/).
@@ -336,6 +392,7 @@ export function formatScopePromptSection(scope: CyberScope | null): string {
     "当前渗透测试授权范围（scope.json）：",
     `- engagement: ${scope.engagement || "(未命名)"}`,
     `- authorization: ${scope.authorization}`,
+    `- noise_profile: ${scope.noise_profile ?? "balanced"}`,
     `- in_scope: ${scope.in_scope.length > 0 ? scope.in_scope.join(", ") : "(空)"}`,
     `- out_of_scope: ${scope.out_of_scope.length > 0 ? scope.out_of_scope.join(", ") : "(无)"}`,
     scope.notes ? `- notes: ${scope.notes}` : "- notes: (无)",

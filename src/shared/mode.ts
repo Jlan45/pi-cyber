@@ -3,6 +3,7 @@ import type {
   ExtensionCommandContext,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { shouldPlayCyberAnimation } from "./cyber-theme.ts";
 import { applyCyberEditorStyle } from "./editor-style.ts";
 import { playCyberEnterAnimation } from "./enter-animation.ts";
 
@@ -34,6 +35,7 @@ export const CYBER_ONLY_COMMANDS = [
   "remediation",
   "runtime",
   "reverse-tools",
+  "swarm",
 ] as const;
 
 /** Commands that only make sense inside one specific mode. Others (mode switches) work in any mode. */
@@ -41,6 +43,15 @@ export const CYBER_MODE_COMMANDS: Partial<Record<string, CyberModeId>> = {
   runtime: "pentest",
   "reverse-tools": "reverse",
 };
+
+/** Coordinator tools exposed in modes that support Swarm execution. */
+export const SWARM_COORDINATOR_TOOLS = [
+  "swarm_dispatch",
+  "swarm_status",
+  "swarm_blackboard",
+  "swarm_directive",
+  "swarm_cancel",
+] as const;
 
 /** LLM tools per working mode. Only the active mode's tools are declared to the model. */
 export const CYBER_TOOLS_BY_MODE: Record<CyberModeId, readonly string[]> = {
@@ -50,8 +61,18 @@ export const CYBER_TOOLS_BY_MODE: Record<CyberModeId, readonly string[]> = {
     "pentest_add_target",
     "pentest_set_execution",
     "pentest_fetch",
+    "pentest_record_assets",
+    "pentest_record_coverage",
+    "pentest_record_finding",
+    "pentest_render_report",
+    ...SWARM_COORDINATOR_TOOLS,
   ],
-  reverse: ["reverse_add_target", "reverse_tool", "ghidra_wait_ready"],
+  reverse: [
+    "reverse_add_target",
+    "reverse_tool",
+    "ghidra_wait_ready",
+    ...SWARM_COORDINATOR_TOOLS,
+  ],
   attribution: [],
   remediation: [],
 };
@@ -124,6 +145,91 @@ export const CYBER_MODE_EVENT = "pi-cyber:mode-change";
 export const CYBER_STATUS_KEY = "pi-cyber-mode";
 /** Event payload when a shared engagement workspace is bound / cleared. */
 export const CYBER_WORKSPACE_EVENT = "pi-cyber:workspace-change";
+/** Event emitted when the Cyber status bar widget should re-render. */
+export const CYBER_UI_REFRESH_EVENT = "pi-cyber:ui-refresh";
+/** Cross-extension UI / lifecycle action requests dispatched from core hub or hotkeys. */
+export const CYBER_ACTION_EVENT = "pi-cyber:action";
+
+export type CyberActionPayload =
+  | { action: "pentest:runtime"; ctx: ExtensionContext }
+  | { action: "pentest:scope"; ctx: ExtensionContext }
+  | { action: "pentest:noise"; ctx: ExtensionContext }
+  | { action: "reverse:mcp-menu"; ctx: ExtensionContext }
+  | { action: "reverse:mcp-check"; ctx: ExtensionContext; name?: string }
+  | { action: "reverse:auto-start"; ctx: ExtensionContext; targetPath: string; targetName?: string }
+  | { action: "swarm:monitor"; ctx: ExtensionContext };
+
+const REVERSE_MCP_SUMMARY_KEY = "__piCyberReverseMcpSummary";
+const REVERSE_MCP_SNAPSHOT_KEY = "__piCyberReverseMcpSnapshot";
+const SWARM_HUD_SNAPSHOT_KEY = "__piCyberSwarmHudSnapshot";
+
+export interface SwarmHudWorkerItem {
+  id: string;
+  role: string;
+  tool?: string;
+}
+
+export interface SwarmHudSnapshot {
+  runId: string;
+  workspaceDir: string;
+  mode: "pentest" | "reverse";
+  status: "running" | "completed" | "failed" | "cancelled";
+  total: number;
+  running: number;
+  completed: number;
+  failed: number;
+  activeWorkers: SwarmHudWorkerItem[];
+  facts: number;
+  leads: number;
+  proposals: number;
+  conflicts: number;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export function setSwarmHudSnapshot(snapshot: SwarmHudSnapshot | undefined): void {
+  (globalThis as Record<string, unknown>)[SWARM_HUD_SNAPSHOT_KEY] = snapshot;
+}
+
+export function getSwarmHudSnapshot(): SwarmHudSnapshot | undefined {
+  const val = (globalThis as Record<string, unknown>)[SWARM_HUD_SNAPSHOT_KEY];
+  if (!val || typeof val !== "object") return undefined;
+  return val as SwarmHudSnapshot;
+}
+
+export interface ReverseMcpSnapshotItem {
+  name: string;
+  status: "stopped" | "starting" | "running" | "error";
+}
+
+export interface ReverseMcpSnapshot {
+  running: string[];
+  starting: string[];
+  error: string[];
+  total: number;
+  items?: ReverseMcpSnapshotItem[];
+}
+
+/** Share reverse MCP indicator text across isolated Pi extension module copies. */
+export function setReverseMcpStatusSummary(summary: string | undefined): void {
+  (globalThis as Record<string, unknown>)[REVERSE_MCP_SUMMARY_KEY] = summary;
+}
+
+export function getReverseMcpStatusSummary(): string | undefined {
+  const val = (globalThis as Record<string, unknown>)[REVERSE_MCP_SUMMARY_KEY];
+  return typeof val === "string" && val.trim() ? val : undefined;
+}
+
+/** Share structured reverse MCP status lists across isolated Pi extension module copies. */
+export function setReverseMcpSnapshot(snapshot: ReverseMcpSnapshot | undefined): void {
+  (globalThis as Record<string, unknown>)[REVERSE_MCP_SNAPSHOT_KEY] = snapshot;
+}
+
+export function getReverseMcpSnapshot(): ReverseMcpSnapshot | undefined {
+  const val = (globalThis as Record<string, unknown>)[REVERSE_MCP_SNAPSHOT_KEY];
+  if (!val || typeof val !== "object") return undefined;
+  return val as ReverseMcpSnapshot;
+}
 
 export const CYBER_MODES: Record<CyberModeId, CyberModeMeta> = {
   pentest: {
@@ -246,10 +352,14 @@ export async function switchCyberMode(
   const meta = CYBER_MODES[mode];
   const suffix = options?.engagementName ? ` (${options.engagementName})` : ` (${meta.id})`;
   ctx.ui.setStatus(CYBER_STATUS_KEY, `Cyber: ${meta.label}${suffix}`);
-  applyCyberEditorStyle(ctx, true);
+  applyCyberEditorStyle(ctx, true, mode);
 
   const shouldAnimate =
-    modeChanged && !options?.silent && !options?.skipAnimation && ctx.mode === "tui";
+    modeChanged &&
+    !options?.silent &&
+    !options?.skipAnimation &&
+    ctx.mode === "tui" &&
+    shouldPlayCyberAnimation(`mode:${mode}`);
   if (shouldAnimate) {
     try {
       await playCyberEnterAnimation(ctx, mode, options?.engagementName);
