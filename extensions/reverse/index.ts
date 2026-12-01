@@ -2,14 +2,28 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { enterModeWithTarget } from "../../src/shared/engage.ts";
 import {
+  showCyberConfirm,
+  showCyberForm,
+  showCyberTextViewer,
+  showSearchSelect,
+} from "../../src/shared/cyber-selector.ts";
+import { enterModeWithTarget } from "../../src/shared/engage.ts";
+import { classifyReverseSample } from "../../src/shared/intent.ts";
+import { checkCyberTools, formatMcpCheckReport } from "../../src/shared/mcp-check.ts";
+import { resolveToolPaths, writeUserToolPaths } from "../../src/shared/tool-paths.ts";
+import {
+  CYBER_ACTION_EVENT,
   CYBER_MODE_EVENT,
   CYBER_MODES,
+  CYBER_UI_REFRESH_EVENT,
   CYBER_WORKSPACE_EVENT,
   refuseOutsideCyberMode,
   registerModeModule,
   requireCyberMode,
+  setReverseMcpSnapshot,
+  setReverseMcpStatusSummary,
+  type CyberActionPayload,
 } from "../../src/shared/mode.ts";
 import {
   CyberToolManager,
@@ -20,6 +34,7 @@ import {
 } from "../../src/shared/tools.ts";
 import {
   addTargetToWorkspace,
+  getActiveCyberWorkspace,
   isCyberWorkspaceDir,
   loadCyberWorkspaceFromDir,
   readManifest,
@@ -36,6 +51,7 @@ const TOOLS_CONFIG_PATH = join(dirname(fileURLToPath(import.meta.url)), "tools.j
 export default function (pi: ExtensionAPI) {
   let activeWorkspace: CyberWorkspaceState | null = null;
   let lastCtx: ExtensionContext | null = null;
+  let preferredTargetName: string | undefined;
   let ghidraNotReady = false;
   let ghidraAutoResumeSent = false;
   let ghidraWaitInProgress = false;
@@ -47,28 +63,52 @@ export default function (pi: ExtensionAPI) {
 
   const updateToolsStatusUI = (ctx: ExtensionContext) => {
     lastCtx = ctx;
-    const text = formatToolsStatusIndicator(toolManager.getStatusList(), ctx.ui?.theme);
+    const statuses = toolManager.getStatusList();
+    const text = formatToolsStatusIndicator(statuses, ctx.ui?.theme);
     ctx.ui.setStatus(TOOLS_STATUS_KEY, text);
+    setReverseMcpStatusSummary(text);
+    setReverseMcpSnapshot({
+      running: statuses.filter((s) => s.status === "running").map((s) => s.name),
+      starting: statuses.filter((s) => s.status === "starting").map((s) => s.name),
+      error: statuses.filter((s) => s.status === "error").map((s) => s.name),
+      total: statuses.length,
+      items: statuses.map((s) => ({ name: s.name, status: s.status })),
+    });
+    pi.events.emit(CYBER_UI_REFRESH_EVENT, {});
   };
 
   const clearToolsStatusUI = (ctx?: ExtensionContext | null) => {
     ctx?.ui.setStatus(TOOLS_STATUS_KEY, undefined);
+    setReverseMcpStatusSummary(undefined);
+    setReverseMcpSnapshot(undefined);
+    pi.events.emit(CYBER_UI_REFRESH_EVENT, {});
   };
 
   const syncWorkspace = (ctx: ExtensionContext) => {
     lastCtx = ctx;
-    activeWorkspace = reconstructWorkspaceFromSession(ctx.sessionManager.getBranch());
+    const prevWs = activeWorkspace?.workspaceDir;
+    activeWorkspace =
+      reconstructWorkspaceFromSession(ctx.sessionManager.getBranch()) ??
+      getActiveCyberWorkspace();
     if (!activeWorkspace && isCyberWorkspaceDir(ctx.cwd)) {
       activeWorkspace = loadCyberWorkspaceFromDir(ctx.cwd);
     }
+    if (activeWorkspace?.workspaceDir !== prevWs) {
+      const manifest = activeWorkspace ? readManifest(activeWorkspace.workspaceDir) : null;
+      if (preferredTargetName && !manifest?.targets.some((t) => t.name === preferredTargetName)) {
+        preferredTargetName = undefined;
+      }
+    }
   };
 
-  /** Picks the named target, or the most recently registered one. */
+  /** Picks the named target, preferred active target, or the most recently registered one. */
   const buildToolRuntimeContext = (
     ctx: ExtensionContext,
     targetName?: string,
   ): CyberToolRuntimeContext => {
-    const manifest = activeWorkspace ? readManifest(activeWorkspace.workspaceDir) : null;
+    const ws = activeWorkspace ?? getActiveCyberWorkspace();
+    const manifest = ws ? readManifest(ws.workspaceDir) : null;
+    const effectiveName = targetName ?? preferredTargetName;
     let primary = manifest?.targets[manifest.targets.length - 1] ?? manifest?.targets[0];
     if (targetName) {
       primary = manifest?.targets.find((t) => t.name === targetName);
@@ -76,10 +116,13 @@ export default function (pi: ExtensionAPI) {
         const known = manifest?.targets.map((t) => t.name).join("、") || "（还没有登记目标）";
         throw new Error(`没有名为 "${targetName}" 的目标。已登记: ${known}`);
       }
+    } else if (effectiveName && manifest) {
+      const matched = manifest.targets.find((t) => t.name === effectiveName);
+      if (matched) primary = matched;
     }
     return {
       cwd: ctx.cwd,
-      workspaceDir: activeWorkspace?.workspaceDir ?? ctx.cwd,
+      workspaceDir: ws?.workspaceDir ?? ctx.cwd,
       sessionId: ctx.sessionManager.getSessionId(),
       targetPath: primary?.path,
       targetName: primary?.name,
@@ -88,10 +131,227 @@ export default function (pi: ExtensionAPI) {
 
   const requireWorkspace = (): CyberWorkspaceState => {
     if (!activeWorkspace) {
-      throw new Error("尚未绑定 Cyber 工作区。请先使用 `/cyber <任务名>` 或 `/reverse <目标路径>`。");
+      activeWorkspace = getActiveCyberWorkspace();
+    }
+    if (!activeWorkspace) {
+      throw new Error("尚未绑定 Cyber 工作区。请先使用 `/cyber <任务名>`、`/reverse <目标路径>` 或 `cyber_enter`。");
     }
     return activeWorkspace;
   };
+
+  const openReverseMcpMenu = async (ctx: ExtensionContext): Promise<void> => {
+    syncWorkspace(ctx);
+    const items = toolManager.getStatusList();
+    const manifest = activeWorkspace ? readManifest(activeWorkspace.workspaceDir) : null;
+    const targets = manifest?.targets ?? [];
+    const currentCtx = buildToolRuntimeContext(ctx);
+    const pickTargetAction = "__pick_target__";
+    const checkAction = "__check_all__";
+    const editPathsAction = "__edit_paths__";
+
+    const selectItems = [
+      ...(targets.length > 0
+        ? [
+            {
+              value: pickTargetAction,
+              label: "🎯 切换分析目标样本",
+              description: `当前: ${currentCtx.targetName ?? "无"} (共 ${targets.length} 个已登记样本)`,
+            },
+          ]
+        : []),
+      ...items.map((item) => {
+        const icon =
+          item.status === "running"
+            ? "●"
+            : item.status === "starting"
+              ? "◐"
+              : item.status === "error"
+                ? "✗"
+                : "○";
+        const actionHint =
+          item.status === "running" || item.status === "starting" ? "点击停止" : "点击启动";
+        const liveCount =
+          item.status === "running" ? toolManager.liveToolNames(item.name).length : 0;
+        const statusExtra =
+          item.status === "running"
+            ? ` · ${liveCount} tools`
+            : item.status === "error" && item.lastError
+              ? ` · ${item.lastError.slice(0, 48)}`
+              : "";
+        return {
+          value: item.name,
+          label: `${icon} ${item.name}`,
+          description: `${item.status}${statusExtra} (${actionHint}) · ${item.description}`,
+        };
+      }),
+      {
+        value: checkAction,
+        label: "+ 真实检查全部 MCP (check)",
+        description: "逐一拉起并执行 JSON-RPC 握手诊断",
+      },
+      {
+        value: editPathsAction,
+        label: "⚙ 配置工具路径 (tool-paths.json)",
+        description: "编辑 uv / javaHome / Ghidra / Rizin / jadx 路径",
+      },
+    ];
+
+    const picked = await showSearchSelect(ctx, {
+      title: "Reverse MCP Manager",
+      subtitle: currentCtx.targetName
+        ? `当前样本: ${currentCtx.targetName} · 选择工具切换启停`
+        : "选择工具切换启停，或运行真实环境检查",
+      items: selectItems,
+      fallbackLabels: selectItems.map((i) => `${i.value} — ${i.label} — ${i.description}`),
+      listLayout: { minPrimaryColumnWidth: 22, maxPrimaryColumnWidth: 34 },
+    });
+
+    if (!picked) return;
+
+    if (picked === pickTargetAction) {
+      const chosenTarget = await showSearchSelect(ctx, {
+        title: "选择当前分析样本 (Active Target)",
+        subtitle: `工作区 targets/ 共 ${targets.length} 个目标`,
+        preselect: currentCtx.targetName,
+        items: targets.map((t) => ({
+          value: t.name,
+          label: t.name === currentCtx.targetName ? `✓ ${t.name}` : `  ${t.name}`,
+          description: `${t.kind} · ${t.path}`,
+        })),
+        fallbackLabels: targets.map((t) => `${t.name} — ${t.path}`),
+      });
+      if (!chosenTarget) return;
+      preferredTargetName = chosenTarget;
+      const targetDepTools = ["ghidra", "ida-pro", "rizin"];
+      const activeTargetDeps = toolManager
+        .getStatusList()
+        .filter((s) => targetDepTools.includes(s.name) && (s.status === "running" || s.status === "starting"));
+      if (activeTargetDeps.length > 0 && chosenTarget !== currentCtx.targetName) {
+        const ok = await showCyberConfirm(
+          ctx,
+          "切换目标重启 MCP",
+          `已将当前样本切换为 ${chosenTarget}。\n是否重启正在运行的 ${activeTargetDeps.map((t) => t.name).join(", ")} 以加载新样本？`,
+        );
+        if (ok) {
+          const nextRuntime = buildToolRuntimeContext(ctx, chosenTarget);
+          for (const t of activeTargetDeps) {
+            toolManager.start(t.name, nextRuntime, { force: true });
+          }
+        }
+      }
+      updateToolsStatusUI(ctx);
+      ctx.ui.notify(`当前逆向分析目标: ${chosenTarget}`, "info");
+      return;
+    }
+
+    if (picked === editPathsAction) {
+      const currentPaths = resolveToolPaths();
+      const pathKeys = [
+        { id: "uv", label: "uv" },
+        { id: "uvx", label: "uvx" },
+        { id: "javaHome", label: "javaHome" },
+        { id: "ghidraInstallDir", label: "ghidraInstallDir" },
+        { id: "ghidraMcpJar", label: "ghidraMcpJar" },
+        { id: "rizinBin", label: "rizinBin" },
+        { id: "rizinMcp", label: "rizinMcp" },
+        { id: "jadxJar", label: "jadxJar" },
+      ];
+      const res = await showCyberForm(ctx, {
+        title: "配置逆向工具路径 (tool-paths.json)",
+        subtitle: "留空则保留自动探测结果",
+        submitLabel: "保存路径",
+        fields: pathKeys.map((k) => ({
+          id: k.id,
+          kind: "text" as const,
+          label: k.label,
+          initialValue: currentPaths[k.id] ?? "",
+          placeholder: `(自动探测)`,
+        })),
+      });
+      if (res.action !== "submit") return;
+      const savedPath = writeUserToolPaths(res.values);
+      ctx.ui.notify(`已保存逆向工具路径 -> ${savedPath}`, "info");
+      return;
+    }
+
+    if (picked === checkAction || picked.includes("检查全部")) {
+      ctx.ui.notify("正在逐一拉起逆向 MCP 并执行 JSON-RPC 握手诊断…", "info");
+      const report = await checkCyberTools({
+        configPath: toolManager.getConfigPath(),
+        targetPath: currentCtx.targetPath,
+      });
+      updateToolsStatusUI(ctx);
+      const reportText = formatMcpCheckReport(report.results, {
+        toolPathsFile: report.toolPathsFile,
+      });
+      await showCyberTextViewer(ctx, {
+        title: "Reverse MCP 环境检查报告",
+        subtitle: `tool-paths.json: ${report.toolPathsFile}`,
+        content: reportText,
+      });
+      return;
+    }
+
+    const current = items.find((i) => i.name === picked);
+    if (!current) return;
+    if (current.status === "running" || current.status === "starting") {
+      toolManager.stop(current.name);
+      updateToolsStatusUI(ctx);
+      ctx.ui.notify(`已停止逆向 MCP: ${current.name}`, "info");
+    } else {
+      const info = toolManager.start(current.name, currentCtx);
+      updateToolsStatusUI(ctx);
+      ctx.ui.notify(`正在启动逆向 MCP: ${info.name} (status=${info.status})`, "info");
+    }
+  };
+
+  pi.events.on(CYBER_ACTION_EVENT, (data) => {
+    const payload = data as CyberActionPayload;
+    if (payload.action === "reverse:mcp-menu") {
+      void openReverseMcpMenu(payload.ctx).catch((err) => {
+        payload.ctx.ui.notify(
+          `打开 MCP 管理器失败: ${err instanceof Error ? err.message : String(err)}`,
+          "error",
+        );
+      });
+    } else if (payload.action === "reverse:mcp-check") {
+      syncWorkspace(payload.ctx);
+      void handleToolsSlashCommand(
+        toolManager,
+        payload.name ? `check ${payload.name}` : "check",
+        buildToolRuntimeContext(payload.ctx),
+        {
+          commandName: "reverse-tools",
+          label: "逆向",
+          notify: (message, type) => payload.ctx.ui.notify(message, type),
+          onAfter: () => updateToolsStatusUI(payload.ctx),
+        },
+      );
+    } else if (payload.action === "reverse:auto-start") {
+      syncWorkspace(payload.ctx);
+      const cls = classifyReverseSample(payload.targetPath);
+      const recommended = cls.recommendedMcp;
+      if (!recommended) return;
+      const existing = toolManager.getStatusList(recommended)[0];
+      if (existing && (existing.status === "running" || existing.status === "starting")) return;
+      try {
+        const info = toolManager.start(
+          recommended,
+          buildToolRuntimeContext(payload.ctx, payload.targetName),
+        );
+        updateToolsStatusUI(payload.ctx);
+        payload.ctx.ui.notify(
+          `已为 ${cls.kind ?? "样本"} 自动预启动推荐 MCP: ${info.name} (status=${info.status})`,
+          "info",
+        );
+      } catch (err) {
+        payload.ctx.ui.notify(
+          `自动预启动 ${recommended} 失败: ${err instanceof Error ? err.message : String(err)}`,
+          "warning",
+        );
+      }
+    }
+  });
 
   pi.events.on(CYBER_WORKSPACE_EVENT, (data) => {
     activeWorkspace = data as CyberWorkspaceState | null;
@@ -116,7 +376,7 @@ export default function (pi: ExtensionAPI) {
     ghidraNotReady = false;
     ghidraAutoResumeSent = false;
     syncWorkspace(ctx);
-    if (activeWorkspace && activeWorkspace.workspaceDir === ctx.cwd) {
+    if (activeWorkspace) {
       const manifest = readManifest(activeWorkspace.workspaceDir);
       if (manifest?.activeMode === "reverse") {
         toolManager.autoLoad(buildToolRuntimeContext(ctx));
@@ -190,38 +450,48 @@ export default function (pi: ExtensionAPI) {
         defaultActive: false,
         label: "Reverse Tool Lifecycle",
         description:
-          "归一化管理插件配置的逆向工具（如 Ghidra、IDA Pro、Rizin 等）：status / start / stop / reload。start 会等到 MCP 工具出现或失败才返回；已在运行的同一工具再次 start 不会重启。",
+          "归一化管理并检查插件配置的逆向工具（如 Ghidra、IDA Pro、Rizin 等）：status / check / start / stop / reload。check 会真实拉起 MCP 并完成 JSON-RPC 握手以排查环境问题；start 会等到 MCP 工具出现或失败才返回。",
         parameters: Type.Object({
           action: Type.Union(
             [
               Type.Literal("status"),
+              Type.Literal("check"),
               Type.Literal("start"),
               Type.Literal("stop"),
               Type.Literal("reload"),
             ],
-            { description: "操作类型：status | start | stop | reload" },
+            { description: "操作类型：status | check | start | stop | reload" },
           ),
           name: Type.Optional(
             Type.String({
-              description: "工具名称（start / stop 时必填；status / reload 时可选）",
+              description: "工具名称（start / stop 时必填；status / check / reload 时可选）",
             }),
           ),
           target: Type.Optional(
             Type.String({
               description:
-                "start / reload 时要分析的已登记目标名（targets/ 下的文件名）。省略则用最近登记的目标。切换目标会重启该工具。",
+                "start / check / reload 时要分析的已登记目标名（targets/ 下的文件名）。省略则用最近登记的目标（check 时会自动用最小测试样本）。切换目标会重启该工具。",
+            }),
+          ),
+          timeout_sec: Type.Optional(
+            Type.Number({
+              description: "action=check 时单个工具的检查超时秒数（默认取配置与 90s 的较小值）",
+              minimum: 5,
+              maximum: 600,
             }),
           ),
         }),
         async execute(_toolCallId, params, signal, onUpdate, ctx) {
           requireCyberMode("reverse");
+          const runtimeCtx = buildToolRuntimeContext(ctx, params.target);
           const result = await executeToolLifecycleAction(
             toolManager,
             params.action,
             params.name,
-            buildToolRuntimeContext(ctx, params.target),
+            runtimeCtx,
             {
               signal,
+              timeoutSec: params.timeout_sec,
               onUpdate: (message) => {
                 onUpdate?.({
                   content: [{ type: "text", text: message }],
@@ -236,10 +506,34 @@ export default function (pi: ExtensionAPI) {
               },
             },
           );
+          let outputText = result.text;
+          if (params.action === "start" && params.name && result.tools[0]?.status !== "running") {
+            try {
+              onUpdate?.({
+                content: [{ type: "text", text: `${params.name} 启动未就绪，正在执行快速环境诊断…` }],
+                details: { name: params.name },
+              });
+              const diag = await checkCyberTools({
+                configPath: toolManager.getConfigPath(),
+                names: [params.name],
+                targetPath: runtimeCtx.targetPath,
+                timeoutSec: 15,
+                signal,
+              });
+              outputText = `${outputText}\n\n[自动环境诊断]\n${formatMcpCheckReport(diag.results, {
+                toolPathsFile: diag.toolPathsFile,
+              })}`;
+            } catch {
+              // ignore secondary diagnostic errors
+            }
+          }
           updateToolsStatusUI(ctx);
           return {
-            content: [{ type: "text", text: result.text }],
-            details: { tools: result.tools },
+            content: [{ type: "text", text: outputText }],
+            details: {
+              tools: result.tools,
+              ...(result.checkResults ? { checkResults: result.checkResults } : {}),
+            },
           };
         },
       });
@@ -374,10 +668,14 @@ export default function (pi: ExtensionAPI) {
 
       api.registerCommand("reverse-tools", {
         description:
-          "管理逆向工具 MCP 注入: /reverse-tools [status | start <name> | stop <name> | reload [name]]",
+          "管理并检查逆向工具 MCP: /reverse-tools 打开面板；或 [status | check [name] | start <name> | stop <name> | reload [name]]",
         handler: async (args, ctx) => {
           if (refuseOutsideCyberMode(ctx, "reverse")) return;
-          handleToolsSlashCommand(toolManager, args, buildToolRuntimeContext(ctx), {
+          if (!args.trim() && ctx.mode === "tui") {
+            await openReverseMcpMenu(ctx);
+            return;
+          }
+          await handleToolsSlashCommand(toolManager, args, buildToolRuntimeContext(ctx), {
             commandName: "reverse-tools",
             label: "逆向",
             notify: (message, type) => ctx.ui.notify(message, type),
@@ -397,7 +695,7 @@ export default function (pi: ExtensionAPI) {
           "- `ghidra_wait_ready` 会阻塞到初步分析完成（或超时）再返回；返回后再调用 get_program_info / decompile。",
           "- 若本回合已经结束，插件会自动发起下一回合，要求调用 `ghidra_wait_ready` 后继续。",
           "- 工程目录持久化在 `.cyber-tools/ghidra/projects/<targetName>/`；同一样本再次启动通常可复用已分析结果。",
-          "MCP 默认不启动。用户点名 IDA、Ghidra、Rizin、jadx、apk、ipa 时，先调用 reverse_tool，action=start，name 用对应名字（IDA 是 ida-pro）。不要运行 /reverse-tools，那是给人用的斜杠命令。",
+          "MCP 默认不启动。用户点名 IDA、Ghidra、Rizin、jadx、apk、ipa 时，先调用 reverse_tool，action=start，name 用对应名字（IDA 是 ida-pro）。如需排查哪些逆向 MCP 能真实拉起，可调用 reverse_tool（action=check，可选 name），或让用户运行 `/reverse-tools check`。",
           "reverse_tool start 会阻塞到 MCP 连上（返回「启动成功」和工具名清单）或失败（返回原因）才结束。成功后 `mcp__<name>__*` 工具才可调用，ida-pro 的 reference、execute_python 也是如此；失败时把原因告诉用户，不要编造这些调用，也不要无脑重试。同一个工具已在运行时再次 start 不会重启。要换样本，给 start 传 target 参数（会重启该工具）。",
           "- 原生二进制（ELF/PE/Mach-O）：ghidra、rizin 或 ida-pro。ida-pro 是官方 Hex-Rays MCP，启动时已打开样本；用 reference 查 API，用 execute_python 做反编译。",
           "- Android APK：apk 看 smali/manifest/资源；jadx 看 Java 反编译（启动后调用 load_apk，path 传 APK）。",

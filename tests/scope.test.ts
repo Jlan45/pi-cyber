@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { checkScope, extractHostsFromCommand, type CyberScope } from "../src/shared/scope.ts";
+import {
+  checkScope,
+  extractHostsFromCommand,
+  isAllowedAlways,
+  readScope,
+  writeScope,
+  type CyberScope,
+} from "../src/shared/scope.ts";
 
 const scope: CyberScope = {
   engagement: "t",
@@ -50,4 +60,24 @@ test("hosts and wildcards", () => {
   assert.equal(checkScope(scope, "evil.com").ok, false);
   assert.equal(checkScope(scope, "2001:db8::1").ok, true);
   assert.equal(checkScope({ ...scope, in_scope: [] }, "10.0.0.5").ok, false);
+});
+
+test("isAllowedAlways bypasses guard for non-target hosts without marking them in_scope", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-cyber-scope-"));
+  try {
+    const withAllow: CyberScope = {
+      ...scope,
+      enforcement: "block",
+      allow_always: ["github.com", "*.pypi.org"],
+    };
+    writeScope(dir, withAllow);
+    const loaded = readScope(dir);
+    assert.equal(loaded.enforcement, "block");
+    assert.equal(isAllowedAlways(loaded, "https://github.com/projectdiscovery/nuclei"), true);
+    assert.equal(isAllowedAlways(loaded, "files.pypi.org"), true);
+    assert.equal(checkScope(loaded, "github.com").ok, false);
+    assert.equal(isAllowedAlways({ ...loaded, out_of_scope: ["github.com"] }, "github.com"), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
