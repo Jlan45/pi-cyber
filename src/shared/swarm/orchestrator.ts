@@ -321,6 +321,7 @@ export class SwarmManager {
       signal?: AbortSignal;
       onUpdate?: (text: string) => void;
       onEventRefresh?: () => void;
+      onComplete?: (result: SwarmDispatchResult) => void;
       executor?: SwarmWorkerExecutor;
     },
   ): Promise<SwarmDispatchResult> {
@@ -599,7 +600,7 @@ export class SwarmManager {
         writeFileSync(managedRun.digestPath, `${digest}\n`, "utf8");
         this.syncHud(managedRun, options?.onEventRefresh);
 
-        return {
+        const finalResult: SwarmDispatchResult = {
           runId,
           runDir,
           status: managedRun.status,
@@ -609,6 +610,14 @@ export class SwarmManager {
           workers: finalWorkers,
           snapshot: summary.snapshot,
         };
+        if (!waitMode && options?.onComplete) {
+          try {
+            options.onComplete(finalResult);
+          } catch {
+            /* callback errors must not break run completion */
+          }
+        }
+        return finalResult;
       } finally {
         if (waitMode && options?.signal) {
           options.signal.removeEventListener("abort", onParentAbort);
@@ -630,9 +639,10 @@ export class SwarmManager {
         wait: false,
         effectiveConcurrency,
         digest: [
-          `已后台启动蜂群 ${runId} (${request.mode}, concurrency=${effectiveConcurrency}, workspace=${basename(request.workspaceDir)})`,
-          `Workers: ${assignedTasks.map((t) => `${t.workerId}[${t.task.role}]`).join(", ")}`,
-          "使用 `swarm_status` 查看进度，`swarm_blackboard` 读取事实/线索/提案，`swarm_directive` 下发指令，或 `swarm_cancel` 中止。",
+          `已异步派发后台蜂群 ${runId} (${request.mode}, concurrency=${effectiveConcurrency}, workspace=${basename(request.workspaceDir)})`,
+          `Workers (${assignedTasks.length}): ${assignedTasks.map((t) => `${t.workerId}[${t.task.role}]`).join(", ")}`,
+          "无需循环轮询 `swarm_status`：可直接向用户说明已启动后台蜂群（可输入 `/swarm` 打开实时看板）并结束当前回合等待自动完成推送，或继续处理其他不依赖其结果的任务。",
+          "按需可用：`swarm_status` 查进度、`swarm_blackboard` 查事实/线索/提案、`swarm_directive` 下发纠偏指令、`swarm_wait` 显式等待收口、`swarm_cancel` 中止。",
         ].join("\n"),
         workers: initialSummary.workers,
         snapshot: initialSummary.snapshot,
@@ -640,6 +650,83 @@ export class SwarmManager {
     }
 
     return await runPromise;
+  }
+
+  async waitForRun(
+    runId?: string,
+    options?: { workspaceDir?: string; signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<SwarmDispatchResult> {
+    let targetMem = runId ? this.runs.get(runId) : undefined;
+    if (!targetMem && !runId) {
+      const runningMem = [...this.runs.values()]
+        .filter((r) => (!options?.workspaceDir || r.workspaceDir === options.workspaceDir) && r.status === "running")
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      if (runningMem.length > 0) {
+        targetMem = runningMem[0];
+      }
+    }
+
+    const completionPromise = targetMem?.completionPromise;
+    if (targetMem && targetMem.status === "running" && completionPromise) {
+      const activeRun = targetMem;
+      if (options?.signal?.aborted) {
+        throw new Error("等待已取消（后台蜂群仍在继续运行，如需停止请调用 swarm_cancel）");
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let onAbort: (() => void) | undefined;
+      try {
+        const racers: Promise<SwarmDispatchResult>[] = [completionPromise];
+        if (options?.signal) {
+          racers.push(
+            new Promise<never>((_resolve, reject) => {
+              onAbort = () =>
+                reject(new Error("等待已取消（后台蜂群仍在继续运行，如需停止请调用 swarm_cancel）"));
+              options.signal!.addEventListener("abort", onAbort, { once: true });
+            }),
+          );
+        }
+        if (options?.timeoutMs !== undefined && options.timeoutMs > 0) {
+          racers.push(
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(
+                () => reject(new Error(`等待超时（蜂群 ${activeRun.runId} 仍在后台运行）`)),
+                options.timeoutMs,
+              );
+              timer.unref?.();
+            }),
+          );
+        }
+        return await Promise.race(racers);
+      } finally {
+        if (timer) clearTimeout(timer);
+        if (onAbort && options?.signal) {
+          options.signal.removeEventListener("abort", onAbort);
+        }
+      }
+    }
+
+    if (targetMem?.completionPromise) {
+      return await targetMem.completionPromise;
+    }
+
+    const summary = this.getRunSummary(runId, options?.workspaceDir);
+    if (!summary) {
+      throw new Error(runId ? `未找到蜂群 ${runId}` : "当前工作区暂无蜂群运行记录。");
+    }
+    const digest =
+      summary.digestPath && existsSync(summary.digestPath)
+        ? readFileSync(summary.digestPath, "utf8").trimEnd()
+        : formatSwarmDigest(summary);
+    return {
+      runId: summary.runId,
+      runDir: summary.runDir,
+      status: summary.status,
+      wait: true,
+      effectiveConcurrency: summary.maxConcurrency,
+      digest,
+      workers: summary.workers,
+      snapshot: summary.snapshot,
+    };
   }
 
   getRunSummary(runId?: string, workspaceDir?: string): SwarmRunSummary | null {

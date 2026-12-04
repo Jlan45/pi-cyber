@@ -69,5 +69,6 @@ description: 逆向模式主流程。拿到样本后按类型路由到 Ghidra、
 
 - **共享只读 MCP 代理**：worker 直接复用主会话已连上的 Ghidra / IDA / Rizin / jadx / apk / ipa（由协调队列限流，绝不重复拉起重型 MCP 进程）。
 - **只读与写提案原则**：重命名符号、加注释、打补丁等写操作在 worker 侧被屏蔽；worker 会通过 `board_post` 提交 `proposal`，汇总后由 Coordinator 审核并统一执行。动态执行（Frida/GDB）始终保留在串行主流程，不进入并行蜂群。
+- **异步非阻塞协同**：`swarm_dispatch` 默认 `wait=false` 立即返回 `runId`，运行期间主会话可自由对话或用 `/swarm` / `swarm_status` / `swarm_blackboard` 查看实时进度与 `proposal`；全部完成后自动推送黑板汇总并唤醒 Coordinator（必要时可用 `swarm_wait` 显式等待）。
 
 阶段之间只补充新的决定。范围、样本路径和当前工具没变时，不要把整段上下文再复述一遍。
