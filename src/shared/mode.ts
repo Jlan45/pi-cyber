@@ -50,6 +50,7 @@ export const SWARM_COORDINATOR_TOOLS = [
   "swarm_status",
   "swarm_blackboard",
   "swarm_directive",
+  "swarm_wait",
   "swarm_cancel",
 ] as const;
 

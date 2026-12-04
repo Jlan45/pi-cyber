@@ -73,7 +73,7 @@ pi-cyber/
 
 ## 多代理蜂群（Agent Swarm + 黑板协同）
 
-进入 `pentest` 或 `reverse` 模式后，主会话自动担任 **Coordinator**，可通过 `swarm_dispatch`、`swarm_status`、`swarm_blackboard`、`swarm_directive`、`swarm_cancel` 调度隔离执行的多视角 worker：
+进入 `pentest` 或 `reverse` 模式后，主会话自动担任 **Coordinator**，可通过 `swarm_dispatch`、`swarm_status`、`swarm_blackboard`、`swarm_directive`、`swarm_wait`、`swarm_cancel` 调度隔离执行的多视角 worker（`swarm_dispatch` 默认 `wait=false` 异步派发不阻塞对话，运行中可通过 `/swarm` 或工具随时查看黑板，完成后自动推送汇总唤醒 Coordinator）：
 
 - **蜂群模型指定（5 层优先级）**：`task.model` > `swarm_dispatch.default_model` > 工作区 `.cyber/swarm.json` > 全局 `~/.pi/agent/pi-cyber/swarm.json` > 主会话当前模型；支持按角色指定（如侦察/分诊用快模型，验证/子系统分析用强模型）与思考深度（`thinking_level`），未匹配时在 Digest 与 `swarm_status` 返回明确回退警告；可通过 `/swarm models` 或 `Alt+C` 居中弹窗图形化配置。
 

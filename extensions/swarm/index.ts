@@ -1,5 +1,19 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+
+export const SWARM_COMPLETE_MESSAGE_TYPE = "pi-cyber:swarm-complete";
+
+interface SwarmCompleteMessageDetails {
+  runId: string;
+  mode: SwarmMode;
+  status: string;
+  workers: number;
+  facts: number;
+  leads: number;
+  proposals: number;
+  conflicts: number;
+}
 import {
   CYBER_ACTION_EVENT,
   CYBER_UI_REFRESH_EVENT,
@@ -69,7 +83,8 @@ function buildSwarmCoordinatorPromptSection(mode: SwarmMode, workspaceDir?: stri
     ...roleLines,
     ...modeGuidance,
     modelLine,
-    "- 黑板协同：`swarm_dispatch` 返回结构化摘要（Facts / Conflicts / Leads / Proposals）。遇到 Conflicts 或 Proposals 时请亲自核对或裁决；需要后台异步协调时可用 `wait=false` 并配合 `swarm_status` / `swarm_blackboard` / `swarm_directive` / `swarm_cancel`。",
+    "- 协同模式：`swarm_dispatch` 默认**非阻塞异步派发 (`wait=false`)**——调用后立即返回 `runId`，用户可继续在主会话对话或通过 `/swarm` 查看实时面板；**严禁循环轮询 `swarm_status`**，所有 worker 结束后系统会自动推送 `[SWARM COMPLETED]` 黑板汇总并唤醒你继续综合收口。",
+    "- 按需干预：运行期间可用 `swarm_status` 查看当前进度、`swarm_blackboard` 读取实时 Facts/Leads/Proposals、`swarm_directive` 下发纠偏指令、`swarm_wait` 在确实需要等待结果时显式阻塞，或 `swarm_cancel` 中止。",
   ].join("\n");
 }
 
@@ -79,6 +94,10 @@ function buildSwarmCoordinatorPromptSection(mode: SwarmMode, workspaceDir?: stri
  */
 export default function (pi: ExtensionAPI) {
   const manager = getSwarmManager();
+  let lastCtx: ExtensionContext | null = null;
+  let shuttingDown = false;
+  const consumedCompletions = new Set<string>();
+  const activeWaiters = new Map<string, number>();
 
   const emitRefresh = () => {
     pi.events.emit(CYBER_UI_REFRESH_EVENT, {});
@@ -94,9 +113,51 @@ export default function (pi: ExtensionAPI) {
     };
   };
 
+  pi.registerMessageRenderer<SwarmCompleteMessageDetails>(
+    SWARM_COMPLETE_MESSAGE_TYPE,
+    (message, options, theme) => {
+      const details = message.details;
+      const box = new Box(options.outputPad, 1, (t) => theme.bg("customMessageBg", t));
+      const badge =
+        details?.status === "failed"
+          ? theme.fg("error", "✗ failed")
+          : theme.fg("success", "✓ completed");
+      const meta = details
+        ? `workers=${details.workers} facts=${details.facts} leads=${details.leads} proposals=${details.proposals} conflicts=${details.conflicts}`
+        : "";
+      const header = `${theme.fg("accent", theme.bold(`◈ Cyber Swarm ${details?.runId ?? ""}`.trim()))} ${badge}${meta ? `  ${theme.fg("muted", meta)}` : ""}`;
+      box.addChild(new Text(header, 0, 0));
+
+      if (!options.expanded) {
+        box.addChild(
+          new Text(
+            theme.fg(
+              "muted",
+              `(${options.keyHint("app.tools.expand", "展开完整黑板汇总")} · 输入 /swarm 打开交互面板)`,
+            ),
+            0,
+            0,
+          ),
+        );
+        return box;
+      }
+
+      const text =
+        typeof message.content === "string"
+          ? message.content
+          : message.content
+              .filter((c): c is { type: "text"; text: string } => c.type === "text")
+              .map((c) => c.text)
+              .join("\n");
+      box.addChild(new Text(`\n${theme.fg("customMessageText", text)}`, 0, 0));
+      return box;
+    },
+  );
+
   pi.events.on(CYBER_ACTION_EVENT, async (data) => {
     const payload = data as CyberActionPayload;
     if (!payload || payload.action !== "swarm:monitor") return;
+    lastCtx = payload.ctx;
     const mode = getActiveCyberMode();
     if (!isSwarmSupportedMode(mode)) {
       payload.ctx.ui.notify("蜂群功能仅在「渗透」或「逆向」模式可用。", "warning");
@@ -109,6 +170,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand("swarm", {
     description: "打开 Cyber Swarm 监控与模型配置（`/swarm models` 直达模型配置）",
     handler: async (args, ctx) => {
+      lastCtx = ctx;
       if (refuseOutsideCyberMode(ctx)) return;
       const mode = getActiveCyberMode();
       if (!isSwarmSupportedMode(mode)) {
@@ -124,7 +186,13 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  pi.on("session_start", async (_event, ctx) => {
+    lastCtx = ctx;
+    shuttingDown = false;
+  });
+
   pi.on("before_agent_start", async (event, ctx) => {
+    lastCtx = ctx;
     const mode = getActiveCyberMode();
     if (!isSwarmSupportedMode(mode)) return;
     event.systemPromptOptions.sections["cyber-swarm"] = buildSwarmCoordinatorPromptSection(
@@ -134,8 +202,10 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async () => {
+    shuttingDown = true;
     manager.cancelAll();
     setSwarmHudSnapshot(undefined);
+    lastCtx = null;
   });
 
   pi.registerTool({
@@ -206,11 +276,13 @@ export default function (pi: ExtensionAPI) {
       ),
       wait: Type.Optional(
         Type.Boolean({
-          description: "是否等待所有 worker 完成再返回完整汇总（默认 true；false 时立即返回 runId 供异步轮询）",
+          description:
+            "是否同步阻塞等待所有 worker 跑完再返回（默认 false：立即异步派发并返回 runId，后台全部完成后自动推送汇总并唤醒 Coordinator；仅在确需同步串行阻塞时传 true）",
         }),
       ),
     }),
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
+      lastCtx = ctx;
       const mode = getActiveCyberMode();
       if (!isSwarmSupportedMode(mode)) {
         throw new Error("swarm_dispatch 仅在「渗透」或「逆向」工作模式下可用。");
@@ -220,6 +292,7 @@ export default function (pi: ExtensionAPI) {
         throw new Error("当前未绑定 Cyber 工作区，请先使用 cyber_enter 或 /cyber 绑定工作区。");
       }
 
+      const waitFlag = params.wait ?? false;
       const result = await manager.dispatch(
         {
           mode,
@@ -228,7 +301,7 @@ export default function (pi: ExtensionAPI) {
           defaultModel: params.default_model,
           defaultThinkingLevel: params.default_thinking_level,
           maxConcurrency: params.max_concurrency,
-          wait: params.wait,
+          wait: waitFlag,
           tasks: params.tasks.map((t) => ({
             id: t.id,
             role: t.role as SwarmWorkerRole,
@@ -260,9 +333,58 @@ export default function (pi: ExtensionAPI) {
               details: { streaming: true },
             });
           },
+          onComplete: (completed) => {
+            emitRefresh();
+            if (
+              shuttingDown ||
+              completed.status === "cancelled" ||
+              consumedCompletions.has(completed.runId) ||
+              (activeWaiters.get(completed.runId) ?? 0) > 0
+            ) {
+              return;
+            }
+            consumedCompletions.add(completed.runId);
+            const details: SwarmCompleteMessageDetails = {
+              runId: completed.runId,
+              mode,
+              status: completed.status,
+              workers: completed.workers.length,
+              facts: completed.snapshot.facts.length,
+              leads: completed.snapshot.leads.length,
+              proposals: completed.snapshot.proposals.length,
+              conflicts: completed.snapshot.conflicts.length,
+            };
+            if (lastCtx?.hasUI) {
+              try {
+                lastCtx.ui.notify(
+                  `Swarm ${completed.runId} ${completed.status} (facts=${details.facts}, leads=${details.leads}, proposals=${details.proposals})`,
+                  completed.status === "failed" ? "warning" : "info",
+                );
+              } catch {
+                /* ignore stale ctx */
+              }
+            }
+            const pushText = [
+              `[SWARM ${completed.status.toUpperCase()}] 后台蜂群 ${completed.runId} 已执行完毕。请结合以下黑板汇总向用户总结关键结果；如有 Conflicts 或 Pending Proposals 请审核并决断下一步。`,
+              "",
+              completed.digest,
+            ].join("\n");
+            pi.sendMessage(
+              {
+                customType: SWARM_COMPLETE_MESSAGE_TYPE,
+                content: pushText,
+                display: true,
+                details,
+              },
+              { triggerTurn: true, deliverAs: "followUp" },
+            );
+          },
         },
       );
 
+      if (waitFlag) {
+        consumedCompletions.add(result.runId);
+      }
       emitRefresh();
       return {
         content: [{ type: "text", text: result.digest }],
@@ -280,6 +402,7 @@ export default function (pi: ExtensionAPI) {
       run_id: Type.Optional(Type.String({ description: "不传则返回当前工作区最近一次运行" })),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      lastCtx = ctx;
       const mode = getActiveCyberMode();
       if (!isSwarmSupportedMode(mode)) {
         throw new Error("swarm_status 仅在渗透或逆向模式下可用。");
@@ -334,6 +457,7 @@ export default function (pi: ExtensionAPI) {
       limit: Type.Optional(Type.Number()),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      lastCtx = ctx;
       const mode = getActiveCyberMode();
       if (!isSwarmSupportedMode(mode)) {
         throw new Error("swarm_blackboard 仅在渗透或逆向模式下可用。");
@@ -407,6 +531,49 @@ export default function (pi: ExtensionAPI) {
         ],
         details: res,
       };
+    },
+  });
+
+  pi.registerTool({
+    name: "swarm_wait",
+    defaultActive: false,
+    label: "Wait For Swarm Run",
+    description:
+      "仅在确需同步等待后台蜂群完成才能继续下一步时调用，返回完整黑板汇总；取消或超时等待不会中止后台蜂群。",
+    parameters: Type.Object({
+      run_id: Type.Optional(Type.String({ description: "可选目标 runId，不传则等待当前工作区最近运行中的蜂群" })),
+      timeout_sec: Type.Optional(Type.Number({ description: "等待超时秒数（默认 180）" })),
+    }),
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      lastCtx = ctx;
+      const mode = getActiveCyberMode();
+      if (!isSwarmSupportedMode(mode)) {
+        throw new Error("swarm_wait 仅在渗透或逆向模式下可用。");
+      }
+      const workspaceDir = resolveWorkspaceDir(ctx);
+      const targetSummary = manager.getRunSummary(params.run_id, workspaceDir ?? undefined);
+      if (!targetSummary) {
+        throw new Error(params.run_id ? `未找到蜂群 ${params.run_id}` : "当前工作区暂无蜂群运行记录。");
+      }
+      const targetRunId = targetSummary.runId;
+      activeWaiters.set(targetRunId, (activeWaiters.get(targetRunId) ?? 0) + 1);
+      try {
+        const res = await manager.waitForRun(targetRunId, {
+          workspaceDir: workspaceDir ?? undefined,
+          signal,
+          timeoutMs: Math.max(1, params.timeout_sec ?? 180) * 1000,
+        });
+        consumedCompletions.add(res.runId);
+        emitRefresh();
+        return {
+          content: [{ type: "text", text: res.digest }],
+          details: res,
+        };
+      } finally {
+        const remaining = (activeWaiters.get(targetRunId) ?? 1) - 1;
+        if (remaining <= 0) activeWaiters.delete(targetRunId);
+        else activeWaiters.set(targetRunId, remaining);
+      }
     },
   });
 

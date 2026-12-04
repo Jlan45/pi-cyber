@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Type } from "typebox";
 import { afterEach, describe, it } from "node:test";
 import { renderCyberStatusWidgetLines } from "../src/shared/cyber-widget.ts";
-import { setSwarmHudSnapshot } from "../src/shared/mode.ts";
+import { setSwarmHudSnapshot, SWARM_COORDINATOR_TOOLS } from "../src/shared/mode.ts";
 import { writeScope } from "../src/shared/scope.ts";
 import { BlackboardStore } from "../src/shared/swarm/blackboard.ts";
 import {
@@ -459,5 +459,113 @@ describe("SwarmManager orchestration & HUD integration", () => {
     const persisted = BlackboardStore.loadSnapshot(bgRes.runDir)!;
     assert.equal(persisted.directives.length, 1);
     assert.equal(readFileSync(join(bgRes.runDir, "meta.json"), "utf8").includes('"cancelled"'), true);
+  });
+
+  it("supports non-blocking async dispatch with live blackboard reads, non-destructive waitForRun, and reactive onComplete push", async () => {
+    assert.ok(SWARM_COORDINATOR_TOOLS.includes("swarm_wait"));
+
+    const root = makeTempRoot();
+    const ws = createCyberWorkspace(root, "async-swarm");
+    const manager = new SwarmManager();
+
+    let releaseWorker!: () => void;
+    const workerGate = new Promise<void>((resolve) => {
+      releaseWorker = resolve;
+    });
+    let markFactPosted!: () => void;
+    const factPosted = new Promise<void>((resolve) => {
+      markFactPosted = resolve;
+    });
+
+    let completedCount = 0;
+    let pushedDigest = "";
+    const completedPromise = new Promise<void>((resolve) => {
+      void (async () => {
+        const asyncRes = await manager.dispatch(
+          {
+            mode: "reverse",
+            workspaceDir: ws.workspaceDir,
+            goal: "Async background triage",
+            wait: false,
+            tasks: [
+              {
+                id: "scout-1",
+                role: "triage-scout",
+                title: "Live fact emission",
+                prompt: "post fact then wait",
+              },
+            ],
+          },
+          { cwd: ws.workspaceDir },
+          {
+            onComplete: (done) => {
+              completedCount += 1;
+              pushedDigest = done.digest;
+              resolve();
+            },
+            executor: async (ctx) => {
+              const postTool = ctx.blackboardTools.find((t) => t.name === "board_post")!;
+              await postTool.execute(
+                "f1",
+                {
+                  kind: "fact",
+                  topic: "strings",
+                  key: "c2:url",
+                  summary: "Found https://c2.invalid/api",
+                },
+                ctx.signal,
+                undefined,
+                {} as any,
+              );
+              markFactPosted();
+              await workerGate;
+              return { summary: "async scout finished", turns: 1, toolCalls: 1 };
+            },
+          },
+        );
+
+        assert.equal(asyncRes.status, "running");
+        assert.equal(asyncRes.wait, false);
+        assert.match(asyncRes.digest, /已异步派发后台蜂群/);
+
+        await factPosted;
+
+        // Inspect live progress and blackboard while still running
+        const liveSummary = manager.getRunSummary(asyncRes.runId, ws.workspaceDir)!;
+        assert.equal(liveSummary.status, "running");
+        const liveBb = manager.queryBlackboard(asyncRes.runId, { topic: "strings" }, ws.workspaceDir);
+        assert.equal(liveBb.events.length, 1);
+        assert.equal(liveBb.snapshot.facts[0]?.key, "c2:url");
+
+        // waitForRun timeout must NOT cancel background workers
+        await assert.rejects(
+          manager.waitForRun(asyncRes.runId, { workspaceDir: ws.workspaceDir, timeoutMs: 20 }),
+          /等待超时/,
+        );
+        assert.equal(manager.getRunSummary(asyncRes.runId, ws.workspaceDir)?.status, "running");
+
+        // waitForRun abort must NOT cancel background workers
+        const waitAbort = new AbortController();
+        const abortingWait = manager.waitForRun(asyncRes.runId, {
+          workspaceDir: ws.workspaceDir,
+          signal: waitAbort.signal,
+        });
+        waitAbort.abort();
+        await assert.rejects(abortingWait, /等待已取消/);
+        assert.equal(manager.getRunSummary(asyncRes.runId, ws.workspaceDir)?.status, "running");
+
+        // Now let the worker finish and verify reactive onComplete + post-completion waitForRun
+        releaseWorker();
+      })();
+    });
+
+    await completedPromise;
+    assert.equal(completedCount, 1);
+    assert.match(pushedDigest, /c2:url/);
+    assert.match(pushedDigest, /async scout finished/);
+
+    const finalRes = await manager.waitForRun(undefined, { workspaceDir: ws.workspaceDir });
+    assert.equal(finalRes.status, "completed");
+    assert.match(finalRes.digest, /c2:url/);
   });
 });
