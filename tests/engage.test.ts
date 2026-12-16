@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { wrapModalBox } from "../src/shared/cyber-selector.ts";
 import { renderCyberStatusWidgetLines } from "../src/shared/cyber-widget.ts";
@@ -19,7 +20,9 @@ import {
 } from "../src/shared/mode.ts";
 import {
   CYBER_WORKSPACE_ENTRY_TYPE,
+  createCyberWorkspace,
   getActiveCyberWorkspace,
+  migrateSessionToWorkspace,
   readManifest,
   setActiveCyberWorkspace,
 } from "../src/shared/workspace.ts";
@@ -201,5 +204,55 @@ test("wrapModalBox draws rounded centered modal frames at exact width", () => {
       assert.equal(line.includes("\n"), false);
       assert.equal(visibleWidth(line), width);
     }
+  }
+});
+
+test("migrateSessionToWorkspace creates missing parent session directory before writing", () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-cyber-migrate-root-"));
+  const sessionsRoot = mkdtempSync(join(tmpdir(), "pi-cyber-sessions-"));
+  const origCreate = SessionManager.create;
+
+  try {
+    const workspace = createCyberWorkspace(root, "call-buy", new Date("2026-12-16T06:14:48.016Z"), root);
+    const missingDir = join(sessionsRoot, "--lazy-session-dir--");
+    const targetFile = join(missingDir, "2026-12-16T06-14-48-016Z_test.jsonl");
+    const header = {
+      type: "session",
+      version: 3,
+      id: "test-session-id",
+      timestamp: "2026-12-16T06:14:48.016Z",
+      cwd: workspace.workspaceDir,
+    };
+
+    SessionManager.create = (() => ({
+      getSessionFile: () => targetFile,
+      getHeader: () => header,
+    })) as unknown as typeof SessionManager.create;
+
+    const fakeSource = {
+      getSessionFile: () => undefined,
+      getLeafId: () => null,
+      getEntries: () => [],
+    };
+
+    assert.equal(existsSync(missingDir), false);
+    const writtenPath = migrateSessionToWorkspace(fakeSource, workspace);
+    assert.equal(writtenPath, targetFile);
+    assert.equal(existsSync(targetFile), true);
+
+    const parsed = readFileSync(targetFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(parsed.length, 2);
+    assert.equal(parsed[0].type, "session");
+    assert.equal(parsed[0].cwd, workspace.workspaceDir);
+    assert.equal(parsed[1].type, "custom");
+    assert.equal(parsed[1].customType, CYBER_WORKSPACE_ENTRY_TYPE);
+    assert.equal(parsed[1].data.workspaceDir, workspace.workspaceDir);
+  } finally {
+    SessionManager.create = origCreate;
+    rmSync(root, { recursive: true, force: true });
+    rmSync(sessionsRoot, { recursive: true, force: true });
   }
 });

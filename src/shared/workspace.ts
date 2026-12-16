@@ -504,6 +504,7 @@ export function migrateSessionToWorkspace(
     JSON.stringify(workspaceEntry),
   ];
 
+  mkdirSync(dirname(targetSessionFile), { recursive: true });
   writeFileSync(targetSessionFile, `${lines.join("\n")}\n`, "utf8");
   return targetSessionFile;
 }
