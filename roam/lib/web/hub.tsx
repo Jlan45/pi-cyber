@@ -93,7 +93,19 @@ function PendingEngageRunner({
 	return null;
 }
 
-export function CyberHubConnected({ session }: { readonly session: SessionId }) {
+export function CyberHubConnected({
+	session,
+	tab,
+	onTabChange,
+	onExpand,
+}: {
+	readonly session: SessionId;
+	/** The page shown, controlled by the host (a side pane's route); none: the hub keeps its own. */
+	readonly tab?: HubTabId;
+	readonly onTabChange?: (tab: HubTabId) => void;
+	/** What "放大窗口" does where the host can give the hub more room (a session area opens the full console). */
+	readonly onExpand?: () => void;
+}) {
 	const workspace = session as unknown as WorkspaceId;
 	const listed = useThings(workspace, { kind: CyberSessionKind });
 	const row = listed.kind === "ready" ? inEffectOf(listed.rows, CyberSessionKind.name) : undefined;
@@ -156,6 +168,9 @@ export function CyberHubConnected({ session }: { readonly session: SessionId }) 
 				session={session}
 				workspace={workspace}
 				engagePending={pendingEngage !== null}
+				tab={tab}
+				onTabChange={onTabChange}
+				onExpand={onExpand}
 			/>
 		</>
 	);
@@ -183,17 +198,27 @@ export function CyberHubView({
 	session,
 	inModal = false,
 	engagePending = false,
+	tab: controlledTab,
+	onTabChange,
+	onExpand,
 }: {
 	readonly held: CyberHubHeld;
 	readonly workspace: WorkspaceId;
 	readonly session?: SessionId;
 	readonly inModal?: boolean;
 	readonly engagePending?: boolean;
+	/** The page shown and where a change goes, when the host owns them (a side pane's route); none: the hub's own state. */
+	readonly tab?: HubTabId;
+	readonly onTabChange?: (tab: HubTabId) => void;
+	/** What "放大窗口" does where the host offers more room; none: the hub's own modal. */
+	readonly onExpand?: () => void;
 }) {
 	const state = held.data.cyber;
 	const gui = held.data.gui;
 	const { runEdit, action, canEdit } = useHubActions(held);
-	const [tab, setTab] = useState<HubTabId>("overview");
+	const [ownTab, setOwnTab] = useState<HubTabId>("overview");
+	const tab = controlledTab ?? ownTab;
+	const setTab = onTabChange ?? setOwnTab;
 	const [expandOpen, setExpandOpen] = useState(false);
 	const [presetRequest, setPresetRequest] = useState<{ id: string; nonce: number } | null>(null);
 	const { defaultId, machines } = useMachineList(workspace);
@@ -250,7 +275,7 @@ export function CyberHubView({
 								density="compact"
 								hierarchy="tertiary"
 								iconStart={<OpenInFullIcon />}
-								onClick={() => setExpandOpen(true)}
+								onClick={() => (onExpand ? onExpand() : setExpandOpen(true))}
 								data-cyber-expand-hub
 							>
 								放大窗口

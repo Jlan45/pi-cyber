@@ -14,6 +14,7 @@ import {
 	useCommand,
 	useHeld,
 	useThings,
+	type ViewRoute,
 	workspacePage,
 } from "@earendil-works/pi-roam/v1/web";
 import { CodingRailSections } from "@earendil-works/pi-roam/v1/web/coding";
@@ -26,8 +27,9 @@ import {
 	type TextItem,
 	type TextSourceProps,
 	toolCard,
+	useSessionSide,
 } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
 	CyberApp,
 	CyberBashApproval,
@@ -37,9 +39,11 @@ import {
 	CyberView,
 } from "./contract.ts";
 import { CyberControlPane } from "./contract.web.ts";
+import { CYBER_PANE_START, type CyberPaneSpot, cyberPaneRoute, cyberPaneTitle } from "./lib/web/cyber-pane-route.ts";
 import { BashApprovalForm, ScopeApprovalForm } from "./lib/web/forms.tsx";
 import { CyberHomeAppView, CyberHomeTile, CyberNewTaskRailButton } from "./lib/web/home-app.tsx";
 import { CyberHubConnected, CyberHubModal, CyberHubView } from "./lib/web/hub.tsx";
+import type { HubTabId } from "./lib/web/shared-ui.tsx";
 import { SafeBoundary } from "./lib/web/shared-ui.tsx";
 import { messages } from "./messages.ts";
 import { cyberPlugin } from "./plugin.ts";
@@ -98,11 +102,16 @@ export default defineFacet((_host, self) => {
 
 	self.contribute(SessionParts, [
 		{ slot: "header", part: cyberPlugin.id("session-chip"), component: CyberHeaderItem },
+		// A tab per Cyber page (`tabs: "each"`, as the File pane is a tab per file): "证据" and "蜂群协同" open as tabs of
+		// their own in the session's area, each moved to a pane of its own from its tab menu; the piece names the page.
 		sidePart({
 			token: CyberControlPane,
 			title: messages.message("sideTitle"),
 			icon: TerminalIcon,
 			component: CyberSidePanel,
+			route: cyberPaneRoute,
+			tabs: "each",
+			tabTitle: cyberPaneTitle,
 		}),
 	]);
 
@@ -158,21 +167,37 @@ function useSessionCyberHold<const R extends Read<typeof CyberSessionKind.contra
 	return useHeld(CyberSessionKind.contract, params, read);
 }
 
+/**
+ * How the Cyber header button and the composer's open the hub (the steps' `useOpenSteps` rule): in a session area, its
+ * Cyber side entry (`useSessionSide().open`, a view of the area the person splits as they like); anywhere a session
+ * shows without an area (its own view, a hosted view), the hub's modal, whose open state this holds.
+ */
+function useOpenCyberHub(session: SessionId) {
+	const [modalOpen, setModalOpen] = useState(false);
+	const side = useSessionSide();
+	const open = useCallback(() => {
+		if (side === undefined) setModalOpen(true);
+		else side.open(CyberControlPane);
+	}, [side]);
+	const modal = side === undefined && modalOpen ? { session, open: true, onOpenChange: setModalOpen } : undefined;
+	return { open, modal };
+}
+
 function CyberHeaderItem({ session }: { readonly session: SessionId }) {
-	const [open, setOpen] = useState(false);
+	const { open: openHub, modal } = useOpenCyberHub(session);
 	const hold = useSessionCyberHold(session, CYBER_READ_GUI);
 	const action = useAction(hold.kind === "ready" ? hold.held : undefined);
 	const readyHeld = hold.kind === "ready" ? hold.held : undefined;
 	const curMode = readyHeld?.data.cyber?.mode ?? "off";
 	const edit = readyHeld?.can.edit;
 
-	useCommand(OpenControlCommand, () => setOpen(true));
+	useCommand(OpenControlCommand, openHub);
 	useCommand(CycleModeCommand, () => {
 		if (edit) {
 			const next = curMode === "pentest" ? "reverse" : "pentest";
 			void action.run((ctx) => edit.setModeGui({ mode: next }, ctx));
 		} else {
-			setOpen(true);
+			openHub();
 		}
 	});
 
@@ -186,27 +211,46 @@ function CyberHeaderItem({ session }: { readonly session: SessionId }) {
 				hierarchy="tertiary"
 				density="compact"
 				iconStart={<TerminalIcon />}
-				onClick={() => setOpen(true)}
+				onClick={openHub}
 				data-cyber-open-hub
 			>
 				{text}
 			</Button>
-			<CyberHubModal session={session} open={open} onOpenChange={setOpen} />
+			{modal ? <CyberHubModal {...modal} /> : null}
 		</>
 	);
 }
 
-function CyberSidePanel({ session }: { readonly session: SessionId }) {
+/** The session area's Cyber view: the page its piece names, a change of page a move of its route (a tab per piece). */
+function CyberSidePanel({
+	session,
+	route,
+}: {
+	readonly session: SessionId;
+	readonly route: ViewRoute<CyberPaneSpot | undefined>;
+}) {
+	const side = useSessionSide();
+	const workspace = session as unknown as WorkspaceId;
+	const listed = useThings(workspace, { kind: CyberSessionKind });
+	const row = listed.kind === "ready" ? inEffectOf(listed.rows, CYBER_KIND) : undefined;
+	// "放大窗口" in an area: the session's Cyber thing opens as a view of its own (the full console), by its id.
+	const onExpand = side !== undefined && row ? () => side.open(row.thing) : undefined;
+	const onTabChange = useCallback((tab: HubTabId) => route.go({ tab }), [route]);
 	return (
 		<SafeBoundary>
-			<CyberHubConnected session={session} />
+			<CyberHubConnected
+				session={session}
+				tab={route.value?.tab ?? CYBER_PANE_START.tab}
+				onTabChange={onTabChange}
+				{...(onExpand ? { onExpand } : {})}
+			/>
 		</SafeBoundary>
 	);
 }
 
 function CyberComposerControls({ where }: ComposerButtonProps) {
-	const [open, setOpen] = useState(false);
 	const session = where.session;
+	const { open, modal } = useOpenCyberHub(session as SessionId);
 	if (!session) return null;
 	return (
 		<>
@@ -214,23 +258,24 @@ function CyberComposerControls({ where }: ComposerButtonProps) {
 				hierarchy="tertiary"
 				density="compact"
 				aria-label="打开 Cyber 安全工作台"
-				onClick={() => setOpen(true)}
+				onClick={open}
 				data-cyber-composer-hub
 			>
 				<PolicyIcon />
 			</IconButton>
-			<CyberHubModal session={session} open={open} onOpenChange={setOpen} />
+			{modal ? <CyberHubModal {...modal} /> : null}
 		</>
 	);
 }
 
 function CyberHudButton({ where }: ComposerButtonProps) {
-	const [open, setOpen] = useState(false);
-	if (!where.session) return null;
+	const session = where.session;
+	const { open, modal } = useOpenCyberHub(session as SessionId);
+	if (!session) return null;
 	return (
 		<>
-			<CyberHudBound session={where.session} onOpen={() => setOpen(true)} />
-			<CyberHubModal session={where.session} open={open} onOpenChange={setOpen} />
+			<CyberHudBound session={session} onOpen={open} />
+			{modal ? <CyberHubModal {...modal} /> : null}
 		</>
 	);
 }

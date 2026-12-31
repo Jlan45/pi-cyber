@@ -82,18 +82,9 @@ export function CyberSelect({
 
 export type CyberHubHeld = ThingViewProps<typeof CyberSessionKind, readonly ["cyber", "gui"]>["held"];
 export type CyberEditMethods = NonNullable<CyberHubHeld["can"]["edit"]>;
-export type HubTabId = "overview" | "scope" | "targets" | "ledger" | "mcp" | "swarm";
+export { type HubTabId, TAB_ITEMS } from "./cyber-pane-route.ts";
 
 export const BUILTIN_MCP_NAMES = ["ghidra", "ida-pro", "rizin", "jadx", "apk", "ipa"] as const;
-
-export const TAB_ITEMS: readonly { id: HubTabId; label: string }[] = [
-	{ id: "overview", label: "概览" },
-	{ id: "scope", label: "范围护栏" },
-	{ id: "targets", label: "目标与执行" },
-	{ id: "ledger", label: "证据" },
-	{ id: "mcp", label: "逆向工具" },
-	{ id: "swarm", label: "蜂群协同" },
-];
 
 export function modeLabel(mode: CyberStateData["mode"]): string {
 	if (mode === "pentest") return "渗透";
