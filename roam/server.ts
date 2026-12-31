@@ -2,6 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
+import type { Context } from "@earendil-works/pi-roam/v1";
 import {
 	type Ctx,
 	contribute,
@@ -12,6 +13,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { serveRequestTypes, thingServer, workspaceServer } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
+import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import {
 	CyberApp,
 	CyberBashApproval,
@@ -27,7 +29,7 @@ import {
 	DEFAULT_LEDGER_VIEW,
 } from "./contract.ts";
 import { checkScope } from "./lib/core/scope-core.ts";
-import { readTextEnv, writeJsonEnv, writeTextEnv } from "./lib/env-fs.ts";
+import { readJsonEnv, readTextEnv, writeJsonEnv, writeTextEnv } from "./lib/env-fs.ts";
 import { CyberEngineControl, serveCyberGraphRemotesOnServer } from "./lib/graph/engine-host.ts";
 import { serveCyberHomeTasksOnServer } from "./lib/graph/home-api.ts";
 import { countEvidenceStats, formatGraphEvidenceSection, mergeGraphIntoLedger } from "./lib/graph/merge-evidence.ts";
@@ -35,6 +37,7 @@ import { serveGraphStore } from "./lib/graph/store.ts";
 import type { AssetRow, FindingRow } from "./lib/graph/types.ts";
 import { readScopeEnv, stateToScope } from "./lib/scope-io.ts";
 import { createMachineKeepGetter, type MachineKeepGetter, machineEnvForGui } from "./lib/server-machine.ts";
+import { isCyberWorkspaceManifest } from "./lib/workspace-env.ts";
 import {
 	addTargetPathEnv,
 	applyFindingActionEnv,
@@ -84,6 +87,16 @@ const nowIso = () => new Date().toISOString();
 const cloneGui = (value: GuiData): GuiData => JSON.parse(JSON.stringify(value)) as GuiData;
 const cloneLedger = (value: typeof DEFAULT_LEDGER_VIEW) =>
 	JSON.parse(JSON.stringify(value)) as typeof DEFAULT_LEDGER_VIEW;
+
+/** Whether `dir` on `env` is a Cyber workspace: its `.cyber/manifest.json` parses as one. */
+async function isCyberWorkspaceEnv(env: ExecutionEnv, dir: string, ctx: Context): Promise<boolean> {
+	try {
+		const manifest = await readJsonEnv<unknown>(env, posix.join(dir, ".cyber", "manifest.json"), null, ctx);
+		return isCyberWorkspaceManifest(manifest);
+	} catch {
+		return false;
+	}
+}
 
 export default defineFacet((host, self) => {
 	// Registers the "Cyber 任务" hub workspace kind (holds every Cyber task session under one place in the rail);
@@ -329,10 +342,17 @@ export default defineFacet((host, self) => {
 					if (!current.workspaceDir) {
 						return change((draft) => ({ ...draft, machineId: args.machine }), ctx);
 					}
-					// Bound: the workspace moves to the new machine. A directory given is bound as it is; else a workspace
-					// of the same name is created there. The scope (domains, IPs, rules) is written over, as it is
-					// portable; the targets are files on the old machine and stay listed, to be added again from there.
+					// Bound: the workspace moves to the new machine. A directory given must already be a Cyber workspace (its
+					// manifest): nothing is written into a folder that is not one. Else a workspace of the same name is created
+					// there, and only then is the scope (domains, IPs, rules) written over, as it is portable; an existing
+					// workspace keeps its own scope. The targets are files on the old machine and stay listed, to be added
+					// again from there.
 					const { env } = await envFor(args.machine, ctx);
+					if (args.workspaceDir && !(await isCyberWorkspaceEnv(env, args.workspaceDir, ctx))) {
+						throw new Error(
+							`${args.workspaceDir} 不是 Cyber 工作区（缺少 .cyber/manifest.json）；留空则在该机器上新建同名工作区`,
+						);
+					}
 					const ensured = await ensureEngagementWorkspace(
 						env,
 						{
@@ -342,20 +362,22 @@ export default defineFacet((host, self) => {
 						},
 						ctx,
 					);
-					const scope = await saveScopeMergedEnv(
-						env,
-						ensured.workspaceDir,
-						{
-							inScope: current.inScope,
-							outOfScope: current.outOfScope,
-							allowAlways: current.allowAlways,
-							authorization: current.authorization,
-							noiseProfile: current.noiseProfile,
-							enforcement: current.enforcement,
-							notes: current.scopeNotes,
-						},
-						ctx,
-					);
+					const scope = ensured.created
+						? await saveScopeMergedEnv(
+								env,
+								ensured.workspaceDir,
+								{
+									inScope: current.inScope,
+									outOfScope: current.outOfScope,
+									allowAlways: current.allowAlways,
+									authorization: current.authorization,
+									noiseProfile: current.noiseProfile,
+									enforcement: current.enforcement,
+									notes: current.scopeNotes,
+								},
+								ctx,
+							)
+						: await readScopeEnv(env, ensured.workspaceDir, ctx);
 					let ledger = cloneLedger(DEFAULT_LEDGER_VIEW);
 					try {
 						ledger = await loadLedgerViewEnv(env, ensured.workspaceDir, ctx);

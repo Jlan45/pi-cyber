@@ -4,7 +4,7 @@ import type { CyberHeld } from "./cyber-access.ts";
 import { ensureCyberThing, nearestCyber, readCyberState, withCyberEdit } from "./cyber-access.ts";
 import { CYBER_MODES_LABEL, formatWorkspaceSummary } from "./prompt-text.ts";
 import { cyberDirectTool, requireEnv, textReply } from "./tool-kit.ts";
-import { ensureEngagementWorkspace } from "./workspace-env.ts";
+import { deployModeSkill, ensureEngagementWorkspace } from "./workspace-env.ts";
 
 export function makeCyberEnterTool(objects: SessionObjects, things: readonly CyberHeld[]) {
 	return cyberDirectTool({
@@ -100,10 +100,23 @@ export function makeCyberOffTool(things: readonly CyberHeld[]) {
 		description:
 			"退出当前会话的 Cyber 工作模式（mode 置为 off），保留 Cyber 工作区目录和记录，不再注入渗透/逆向专属 prompt 和工具。用户输入 /cyber off 或明确要求退出 Cyber 模式时调用。",
 		parameters: Type.Object({}),
-		run: async (_args, _api, context) => {
+		run: async (_args, api, context) => {
 			const held = nearestCyber(things);
 			if (!held) return textReply("当前会话未开启 Cyber 模式。", { mode: "off" });
+			const before = await readCyberState(held.thing, context);
 			await withCyberEdit(held.thing, context, (ref, ctx) => ref.off({}, ctx));
+			// The mode's skill file under the workspace's .pi/skills goes with the mode (as the classic extension's
+			// cyber_off does); without this the host kept injecting the pentest or reverse skill after leaving it.
+			if (before?.workspaceDir) {
+				try {
+					await deployModeSkill(requireEnv(api), before.workspaceDir, "off", context);
+				} catch (error) {
+					return textReply(
+						`已退出 Cyber 工作模式，但撤下工作区技能文件失败：${error instanceof Error ? error.message : String(error)}（可手动删除 ${before.workspaceDir}/.pi/skills 下的模式技能）。`,
+						{ mode: "off" },
+					);
+				}
+			}
 			return textReply(
 				"已退出 Cyber 工作模式（工作区目录与已有文件保留）。重新进入可说 /cyber pentest 或 /cyber reverse。",
 				{ mode: "off" },

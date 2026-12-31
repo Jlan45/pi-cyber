@@ -1061,9 +1061,40 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 				const open = (await listNodesTx(tx, input.runId)).filter((n) => n.kind === "intent" && n.state === "open");
 				const frontier = sortFrontier(open);
 				const maxAttempts = input.maxAttempts ?? 100;
+				const now = Date.now();
+				// An open intent out of attempts would never be claimed again, and the run could neither converge (open
+				// stays above zero) nor drain: it is blocked here, as an expired lease past the limit is.
+				const spent = frontier.filter((n) => n.attempts >= maxAttempts);
+				for (const node of spent) {
+					const reason = "重试次数用尽";
+					const wrote = await wroteTx(tx, input.runId, node.id);
+					const seqRange = await seqRangeTx(tx, input.runId, node.id);
+					const outcome = deriveIntentOutcome({
+						state: "blocked",
+						reason,
+						wrote,
+						stepIds: seqRange.stepIds,
+						traceStartSeq: seqRange.startSeq,
+						traceEndSeq: seqRange.endSeq,
+						now,
+					});
+					tx.update(
+						nodes,
+						{ id: node.id },
+						{
+							state: "blocked",
+							control: "",
+							leaseUntil: 0,
+							blockedReason: reason,
+							completedAt: now,
+							updatedAt: now,
+							outcome,
+						},
+					);
+					await stateActivityTx(tx, input.runId, node, `意图 #${node.num} 重试用尽 -> blocked`, reason, "engine");
+				}
 				const target = frontier.find((n) => n.attempts < maxAttempts);
 				if (!target) return null;
-				const now = Date.now();
 				tx.update(
 					nodes,
 					{ id: target.id },

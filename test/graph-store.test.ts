@@ -801,3 +801,44 @@ it("10. overview / snapshot / exportRun / formatRunMarkdown 纯 JSON 与内容�
 	assert.ok(md.includes(`${goodId} --yields--> ${finding.nodeId}`), "血缘边列表包含 yields 边");
 	assert.ok(md.includes(`${exp.run?.originFactId} --derived_from--> ${goodId}`), "血缘边列表包含 derived_from 边");
 });
+
+it("3. open 意图重试次数用尽后 claimNext 将其置为 blocked，而不是永远跳过（run 才能收敛/drain）", async () => {
+	const created = await backend.createRun({
+		id: uniq("spent"),
+		session: "sess-spent",
+		goal: "收敛测试",
+		goals: [],
+		mode: "pentest",
+		scope: makeScope([]),
+		workspaceDir: "/tmp/spent-test",
+		maxWorkers: 1,
+		maxTurns: 0,
+		intentTimeoutSeconds: 120,
+		maxRetries: 1,
+		heartbeatSeconds: 60,
+		stopMode: "goal_met",
+		seedIntents: [{ summary: "会被反复暂停的意图", assetIds: [], priority: 7 }],
+	});
+	const intentId = created.seedIntentIds[0]!;
+	// 暂停/恢复 5 次：每次认领 +1 attempts，退回 open 不重置，累计到上限。
+	for (let i = 0; i < 5; i++) {
+		const claimedNow = await backend.claimNext({ runId: created.runId, owner: "w1", leaseMs: 60_000, maxAttempts: 5 });
+		assert.ok(claimedNow, `第 ${i + 1} 次应能认领`);
+		const back = await backend.settleIntent({
+			runId: created.runId,
+			nodeId: intentId,
+			owner: "w1",
+			outcomeState: "open",
+			reason: "run 暂停退回队列",
+		});
+		assert.equal(back.node?.state, "open");
+	}
+	const claimed = await backend.claimNext({ runId: created.runId, owner: "w1", leaseMs: 60_000, maxAttempts: 5 });
+	assert.equal(claimed, null, "没有可认领的意图");
+	const node = (await backend.nodeDetail({ runId: created.runId, nodeId: intentId })).node;
+	assert.equal(node?.state, "blocked");
+	assert.equal(node?.blockedReason, "重试次数用尽");
+	assert.ok(node?.outcome, "blocked 带有 outcome");
+	const overview = await backend.overview({ runId: created.runId });
+	assert.equal(overview.counts.open, 0, "不再有 open 意图卡住收敛");
+});

@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /**
- * Embeds pi-cyber skill markdown and tool templates into src/roam/generated-assets.ts
+ * Embeds pi-cyber skill markdown and tool templates into roam/lib/generated-assets.ts
  * so the native Pi Roam worker does not depend on local filesystem paths at runtime.
  *
  * Regenerate with:
  *   node scripts/build-roam-assets.mjs
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -38,7 +39,19 @@ export const PENTEST_TOOLS_CONFIG: CyberToolsFile = ${JSON.stringify(pentestTool
 export const REVERSE_TOOLS_CONFIG: CyberToolsFile = ${JSON.stringify(reverseToolsConfig, null, 2)};
 `;
 
-const outPath = join(rootDir, "src/roam/generated-assets.ts");
+const outPath = join(rootDir, "roam/lib/generated-assets.ts");
+// The committed file is biome-formatted (the check below compares like with like).
+const formatted = execFileSync("npx", ["biome", "format", "--stdin-file-path", outPath], { input: output, encoding: "utf8" });
+// `--check`: write nothing; fail when the committed file differs from what the sources generate (run by `npm run check`).
+if (process.argv.includes("--check")) {
+	const current = existsSync(outPath) ? readFileSync(outPath, "utf8") : "";
+	if (current !== formatted) {
+		console.error(`generated-assets.ts is out of date with skills/ and extensions/*/tools.json: run npm run assets:roam (${outPath})`);
+		process.exit(1);
+	}
+	console.log("generated-assets.ts matches its sources");
+	process.exit(0);
+}
 mkdirSync(dirname(outPath), { recursive: true });
-writeFileSync(outPath, output, "utf8");
+writeFileSync(outPath, formatted, "utf8");
 console.log(`Wrote ${outPath}`);

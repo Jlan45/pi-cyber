@@ -27,7 +27,7 @@
     "test": "node --test tests/",
     "check:mcp": "node scripts/check-reverse-mcp.ts",
     "format": "biome check --write .",
-    "check": "npm run typecheck && biome check --error-on-warnings . && pi-roam plugin check .",
+    "check": "npm run typecheck && node scripts/sync-roam-core.mjs --check && node scripts/build-roam-assets.mjs --check && biome check --error-on-warnings . && pi-roam plugin check .",
     "test:classic": "node --test tests/",
     "test:roam": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/*.test.ts\"",
     "test:roam:page": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 --test-force-exit \"roam/test/*.test.tsx\"",

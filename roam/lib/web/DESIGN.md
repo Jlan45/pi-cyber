@@ -101,6 +101,5 @@ their element; keep them on the same element as before (the input, the button, t
 
 ## 5. File ownership
 
-Each page owns its own `*.module.css` next to it (`scope-panel.module.css`, …). `cyber-gui.module.css` holds only what
-`shared-ui.tsx` and `hub.tsx` use. Nothing under `roam/` imports from `../src/`, and plugin code never calls a dynamic
+Each page owns its own `*.module.css` next to it (`scope-panel.module.css`, …). `shared.module.css` holds what `shared-ui.tsx` draws and `hub.module.css` the hub's header and body. Nothing under `roam/` imports from `../src/`, and plugin code never calls a dynamic
 `import()`.

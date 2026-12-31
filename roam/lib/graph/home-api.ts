@@ -66,7 +66,9 @@ export function serveCyberHomeTasksOnServer(host: FacetHost<PiRoamPrincipal>): v
 					const out: HomeTaskItem[] = [];
 					for (const r of runs) {
 						if (out.length >= limit) break;
-						if (r.thing && ctx.principal?.kind === "person") {
+						// Every run is read through its session's Cyber thing: a run without one (made before the thing was
+						// required) is nobody's to list, and a reader who cannot hold that thing does not see the run.
+						if (r.thing && ctx.principal?.kind !== "server") {
 							try {
 								const ref = (await ctx.get(
 									CyberSessionKind.contract,
