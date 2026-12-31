@@ -1,0 +1,53 @@
+/* The welcome screen's layout: a centred column, the two mode cards and the fold's trigger. Elanor tokens only. */
+
+.root {
+	box-sizing: border-box;
+	inline-size: 100%;
+	max-inline-size: 47.5rem;
+	margin-inline: auto;
+	padding: var(--semantic-dimension-space-padding-large);
+	min-inline-size: 0;
+}
+
+.note {
+	font: var(--semantic-typography-ui-tertiary);
+	color: var(--semantic-color-text-secondary);
+}
+
+.modes {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+
+.picker {
+	position: relative;
+	inline-size: fit-content;
+	max-inline-size: 100%;
+	padding: var(--semantic-dimension-space-padding-xx-small);
+}
+
+.grow {
+	flex: 1 1 12rem;
+	min-inline-size: 0;
+}
+
+/* The fold's trigger: a plain full-width button (Base UI's Collapsible.Trigger has no look of its own). */
+.trigger {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	inline-size: 100%;
+	padding: var(--semantic-dimension-space-padding-x-small) 0;
+	background: none;
+	border: none;
+	font: inherit;
+	font-weight: var(--semantic-font-weight-ui-emphasis);
+	color: inherit;
+	cursor: pointer;
+	text-align: start;
+}
+
+.triggerPanel {
+	padding-block-start: var(--semantic-dimension-space-gap-x-small);
+}

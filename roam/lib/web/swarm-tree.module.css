@@ -1,0 +1,153 @@
+/* The swarm tree view's own layout around Elanor's Collapsible, Button and Chip: layout only, Elanor tokens only. */
+
+.view {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	min-inline-size: 0;
+}
+
+.headWords {
+	flex: 1 1 16rem;
+	min-inline-size: 0;
+}
+
+/* The count chips: pushed to the heading row's end. */
+.end {
+	margin-inline-start: auto;
+}
+
+.note {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.wrap {
+	overflow-x: auto;
+	min-inline-size: 0;
+}
+
+.list,
+.children {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+/* A subtree: indented past a rail down its inline-start edge. */
+.children {
+	margin-inline-start: var(--semantic-dimension-space-gap-x-small);
+	padding-inline-start: var(--semantic-dimension-space-gap-medium);
+	border-inline-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+}
+
+.item {
+	position: relative;
+	min-inline-size: 0;
+	padding-block: var(--semantic-dimension-space-gap-xx-small);
+}
+
+.row {
+	display: flex;
+	flex-direction: row;
+	align-items: flex-start;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	min-inline-size: 0;
+}
+
+/* The fold's trigger (Elanor's Collapsible.Trigger): a quiet icon button at the row's start. */
+.toggle,
+.spacer {
+	flex: none;
+	inline-size: var(--semantic-dimension-size-inline-element);
+}
+
+.toggle {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	block-size: var(--semantic-dimension-size-inline-element);
+	margin-block-start: var(--semantic-dimension-space-gap-xx-small);
+	padding: 0;
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: transparent;
+	color: var(--semantic-color-icon-secondary);
+	cursor: pointer;
+}
+
+@media (hover: hover) {
+	.toggle:hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+
+/* The node itself (Elanor's Button): a row that fills the rest of the line, its words from the start. */
+.node {
+	flex: 1 1 auto;
+	justify-content: flex-start;
+	min-inline-size: 0;
+	overflow: hidden;
+	inline-size: 100%;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.node[aria-current="true"] {
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
+	box-shadow: inset 0 0 0 var(--semantic-dimension-border-width-small) var(--semantic-color-border-primary);
+}
+
+/* The node's dot: its tone in an Elanor icon colour. */
+.dot {
+	flex: none;
+	inline-size: var(--semantic-dimension-size-xx-small);
+	block-size: var(--semantic-dimension-size-xx-small);
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--semantic-color-icon-secondary);
+}
+
+.dot[data-tone="goal"] {
+	background: var(--semantic-color-icon-primary);
+}
+
+.dot[data-tone="open"],
+.dot[data-tone="exhausted"],
+.dot[data-tone="paused"] {
+	background: var(--semantic-color-border-warning);
+}
+
+.dot[data-tone="running"] {
+	background: var(--semantic-color-icon-information);
+}
+
+.dot[data-tone="done"] {
+	background: var(--semantic-color-icon-positive);
+}
+
+.dot[data-tone="blocked"],
+.dot[data-tone="finding"] {
+	background: var(--semantic-color-icon-negative);
+}
+
+.dot[data-tone="fact"] {
+	background: var(--semantic-color-icon-information);
+}
+
+.kind {
+	flex: none;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-label);
+}
+
+.summary {
+	flex: 1 1 auto;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.hint {
+	flex: none;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+}

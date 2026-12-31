@@ -1,0 +1,199 @@
+/* The swarm panel's layout (its cards, forms, folds, lists and tables): layout only, Elanor tokens only (see DESIGN.md). */
+
+.root {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	min-inline-size: 0;
+	color: var(--semantic-color-text-primary);
+}
+
+/* A heading with what stands at its end (a count, a button, a status). */
+.headingRow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+}
+
+.headingRow > :last-child {
+	margin-inline-start: auto;
+}
+
+.note {
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.selectGrow {
+	flex: 1 1 16rem;
+	min-inline-size: 16rem;
+}
+
+.formGrid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.fieldNarrow {
+	max-inline-size: 8rem;
+}
+
+/* A fold (what `<details>` was for): Elanor's Collapsible parts, laid out like the debug pane's. */
+.fold {
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	min-inline-size: 0;
+}
+
+.foldTrigger {
+	display: flex;
+	inline-size: 100%;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-small);
+	background: none;
+	border: none;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+	text-align: start;
+	cursor: pointer;
+}
+
+.foldTrigger:hover {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.foldTrigger > svg {
+	flex: none;
+}
+
+.foldTitle {
+	flex: 1 1 auto;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.foldPanel {
+	padding: 0 var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-small);
+	min-inline-size: 0;
+}
+
+/* An intent row: its trigger is the row's head (number, state, meta), its panel the rest. */
+.intentTrigger {
+	align-items: flex-start;
+	flex-wrap: wrap;
+	padding: var(--semantic-dimension-space-padding-small);
+}
+
+.intentTrigger > svg {
+	margin-inline-start: auto;
+}
+
+.intentPanel {
+	padding: 0 var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-small);
+}
+
+/* A list of rows (assets, parents, children, timeline). */
+.list {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+}
+
+.listItem {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-small);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-fill-ghost-neutral);
+	font: var(--semantic-typography-ui-secondary);
+	min-inline-size: 0;
+}
+
+.listItemValue {
+	flex: 1 1 auto;
+	min-inline-size: 0;
+	overflow-wrap: anywhere;
+}
+
+.listItemBlock {
+	flex-direction: column;
+	align-items: stretch;
+}
+
+.listItemBlock > * {
+	flex: 0 0 auto;
+}
+
+.scrollList {
+	max-block-size: 26rem;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding-inline-end: var(--semantic-dimension-space-gap-xx-small);
+}
+
+.twoColumns {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.tableWrap {
+	overflow-x: auto;
+	min-inline-size: 0;
+}
+
+.table {
+	inline-size: 100%;
+	border-collapse: collapse;
+	font: var(--semantic-typography-ui-secondary);
+	font-variant-numeric: tabular-nums;
+}
+
+.table th {
+	text-align: start;
+	font-weight: var(--semantic-font-weight-ui-selected);
+	color: var(--semantic-color-text-secondary);
+	padding: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-x-small);
+	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	white-space: nowrap;
+}
+
+.table td {
+	padding: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-x-small);
+	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	vertical-align: top;
+}
+
+.table td.numeric {
+	text-align: end;
+	white-space: nowrap;
+}
+
+/* An outcome (a result and what it wrote back) as a quiet block. */
+.outcome {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-small);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-fill-ghost-neutral);
+}
+
+/* A tab strip in a narrow pane: the labels stay on one line and the strip scrolls sideways. */
+.subTabs {
+	overflow-x: auto;
+	white-space: nowrap;
+}

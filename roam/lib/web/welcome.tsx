@@ -1,13 +1,47 @@
-import { Button, Stack } from "@earendil-works/elanor-react";
+import { Button, Card, Collapsible, Field, Heading, Input, Stack, Text } from "@earendil-works/elanor-react";
 import type { FolderPath, SessionId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import type { Location } from "@earendil-works/pi-roam/v1/harness";
-import { CodeIcon, PolicyIcon, TerminalIcon, useAction, useComponent, useMakeIn } from "@earendil-works/pi-roam/v1/web";
+import {
+	ChevronRightIcon,
+	CodeIcon,
+	ExpandMoreIcon,
+	PolicyIcon,
+	TerminalIcon,
+	useAction,
+	useComponent,
+	useMakeIn,
+} from "@earendil-works/pi-roam/v1/web";
 import { LocationPicker, useConversationLocation } from "@earendil-works/pi-roam/v1/web/sessions";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { type CyberMode, CyberSessionKind, type GuiEngageInput } from "../../contract.ts";
-import styles from "./cyber-gui.module.css";
-import { Banner, CyberSelect, type MachineOption, SafeBoundary } from "./shared-ui.tsx";
+import { Banner, Chip, CyberSelect, type MachineOption, SafeBoundary } from "./shared-ui.tsx";
+import styles from "./welcome.module.css";
+
+type WelcomeMode = "pentest" | "reverse";
+
+const MODES: readonly {
+	readonly id: WelcomeMode;
+	readonly title: string;
+	readonly description: string;
+	readonly icon: ReactNode;
+	readonly after: string;
+}[] = [
+	{
+		id: "pentest",
+		title: "渗透测试 Pentest",
+		description: "授权范围与噪音护栏、证据、漏洞实证追踪、Markdown 报告与协同蜂群。",
+		icon: <PolicyIcon />,
+		after: "创建后将显示授权范围编辑、范围检查、证据与报告导出。",
+	},
+	{
+		id: "reverse",
+		title: "逆向工程 Reverse",
+		description: "管理 Ghidra / IDA / Rizin / jadx / apk / ipa MCP 工具，登记并切换分析样本。",
+		icon: <CodeIcon />,
+		after: "创建后将管理 Ghidra/IDA/Rizin 等 MCP 工具、样本切换与自定义 MCP。",
+	},
+];
 
 function SessionFolderSeed({
 	session,
@@ -40,12 +74,13 @@ export function WelcomeScreen({
 	readonly machines: readonly MachineOption[];
 	readonly onEngageStarted: (args: GuiEngageInput) => void;
 }) {
-	const [mode, setMode] = useState<"pentest" | "reverse">("pentest");
+	const [mode, setMode] = useState<WelcomeMode>("pentest");
 	const [name, setName] = useState("pentest-engagement");
 	const [machineId, setMachineId] = useState(defaultMachineId);
 	const [folder, setFolder] = useState("");
 	const [targetPath, setTargetPath] = useState("");
 	const [bindDir, setBindDir] = useState("");
+	const [bindOpen, setBindOpen] = useState(false);
 	const [localError, setLocalError] = useState<string | null>(null);
 	const [sessionLoc, setSessionLoc] = useState<Location | null>(null);
 	const touchedMachine = useRef(false);
@@ -68,7 +103,7 @@ export function WelcomeScreen({
 		}
 	}, []);
 
-	const pickMode = (next: "pentest" | "reverse") => {
+	const pickMode = (next: WelcomeMode) => {
 		setMode(next);
 		if (!nameEdited.current) setName(next === "pentest" ? "pentest-engagement" : "reverse-engagement");
 	};
@@ -100,58 +135,54 @@ export function WelcomeScreen({
 		}
 	};
 
+	const modeText = mode === "pentest" ? "渗透" : "逆向";
+
 	return (
-		<div className={styles.welcome} data-cyber-welcome>
+		<Stack gap="large" align="stretch" className={styles.root} data-cyber-welcome>
 			{session ? <SessionFolderSeed session={session} onSeed={onSeed} /> : null}
-			<div className={styles.welcomeHero}>
-				<div className={styles.row}>
+			<Stack gap="xSmall" align="stretch">
+				<Stack direction="row" align="center" gap="xSmall" wrap="wrap">
 					<TerminalIcon />
-					<span className={styles.chip}>PI CYBER · 安全工作台</span>
-				</div>
-				<h2 className={styles.welcomeTitle}>Cyber 安全工作台</h2>
-				<p className={styles.subtle}>
+					<Chip>PI CYBER · 安全工作台</Chip>
+				</Stack>
+				<Heading level={2}>Cyber 安全工作台</Heading>
+				<Text className={styles.note}>
 					选择一个工作模式并创建隔离工作区。范围护栏、授权审批、证据、逆向 MCP
 					与蜂群协同都可以在图形界面中直接操作。
-				</p>
+				</Text>
+			</Stack>
+
+			<div className={styles.modes}>
+				{MODES.map((m) => {
+					const chosen = mode === m.id;
+					return (
+						<Card key={m.id} className={styles.modeCard}>
+							<Stack gap="small" align="stretch">
+								<Stack direction="row" align="center" gap="small" wrap="wrap">
+									{m.icon}
+									<Heading level={4}>{m.title}</Heading>
+								</Stack>
+								<Text className={styles.note}>{m.description}</Text>
+								<Button
+									density="compact"
+									hierarchy={chosen ? "secondary" : "tertiary"}
+									onClick={() => pickMode(m.id)}
+									aria-pressed={chosen}
+									data-cyber-welcome-mode={m.id}
+								>
+									{chosen ? "已选择此模式" : "选择此模式"}
+								</Button>
+							</Stack>
+						</Card>
+					);
+				})}
 			</div>
 
-			<div className={styles.welcomeModes}>
-				<button
-					type="button"
-					className={`${styles.modeCard} ${mode === "pentest" ? styles.modeCardPentest : ""}`}
-					onClick={() => pickMode("pentest")}
-					aria-pressed={mode === "pentest"}
-					data-cyber-welcome-mode="pentest"
-				>
-					<span className={styles.modeCardIcon}>
-						<PolicyIcon />
-					</span>
-					<span className={styles.cardTitle}>渗透测试 Pentest</span>
-					<span className={styles.subtle}>授权范围与噪音护栏、证据、漏洞实证追踪、Markdown 报告与协同蜂群。</span>
-				</button>
-				<button
-					type="button"
-					className={`${styles.modeCard} ${mode === "reverse" ? styles.modeCardReverse : ""}`}
-					onClick={() => pickMode("reverse")}
-					aria-pressed={mode === "reverse"}
-					data-cyber-welcome-mode="reverse"
-				>
-					<span className={`${styles.modeCardIcon} ${styles.modeCardIconReverse}`}>
-						<CodeIcon />
-					</span>
-					<span className={styles.cardTitle}>逆向工程 Reverse</span>
-					<span className={styles.subtle}>
-						管理 Ghidra / IDA / Rizin / jadx / apk / ipa MCP 工具，登记并切换分析样本。
-					</span>
-				</button>
-			</div>
-
-			<div className={styles.card}>
-				<Stack gap="small" align="stretch">
-					<label className={styles.label}>
-						<span>项目名称</span>
-						<input
-							className={styles.input}
+			<Card>
+				<Stack gap="medium" align="stretch">
+					<Field.Root>
+						<Field.Label>项目名称</Field.Label>
+						<Input
 							value={name}
 							placeholder="例如 target-web"
 							onChange={(e) => {
@@ -160,13 +191,13 @@ export function WelcomeScreen({
 							}}
 							data-cyber-project-input
 						/>
-					</label>
+					</Field.Root>
 
-					<div className={styles.label}>
-						<span>执行机器与保存位置</span>
-						<SafeBoundary fallback={<span className={styles.fieldHint}>可使用下方机器和目录输入框</span>}>
+					<Field.Root>
+						<Field.Label>执行机器与保存位置</Field.Label>
+						<SafeBoundary fallback={<Text className={styles.note}>可使用下方机器和目录输入框</Text>}>
 							{Picker ? (
-								<div style={{ position: "relative", width: "fit-content", maxWidth: "100%", padding: 4 }}>
+								<div className={styles.picker}>
 									<Picker
 										workspace={workspace}
 										takes="folder"
@@ -181,10 +212,10 @@ export function WelcomeScreen({
 									/>
 								</div>
 							) : (
-								<span className={styles.fieldHint}>目录选择器暂不可用，请直接输入目录</span>
+								<Text className={styles.note}>目录选择器暂不可用，请直接输入目录</Text>
 							)}
 						</SafeBoundary>
-						<div className={styles.row} style={{ marginTop: 4 }}>
+						<Stack direction="row" align="center" gap="small" wrap="wrap">
 							<CyberSelect
 								style={{ width: 190 }}
 								ariaLabel="执行机器"
@@ -201,9 +232,8 @@ export function WelcomeScreen({
 									...machines.map((m) => ({ value: m.id, label: m.name })),
 								]}
 							/>
-							<input
-								className={styles.input}
-								style={{ flex: 1, minWidth: 180 }}
+							<Input
+								className={styles.grow}
 								placeholder="工作区父目录，例如 ~/cyber-workspaces（留空由服务端选择）"
 								aria-label="工作区保存目录"
 								value={folder}
@@ -213,12 +243,12 @@ export function WelcomeScreen({
 								}}
 								data-cyber-workspace-root
 							/>
-						</div>
-						<span className={styles.fieldHint} data-cyber-welcome-machine-display>
+						</Stack>
+						<Field.Description data-cyber-welcome-machine-display>
 							将在所选机器的目录下创建新的 Cyber 工作区目录，并将后台执行与工具绑定到该机器。
-						</span>
+						</Field.Description>
 						{sessionLoc ? (
-							<div className={styles.row}>
+							<Stack direction="row" align="center" gap="small" wrap="wrap">
 								<Button
 									density="compact"
 									hierarchy="tertiary"
@@ -231,71 +261,68 @@ export function WelcomeScreen({
 								>
 									使用当前会话目录
 								</Button>
-								<span className={styles.mutedSmall}>当前会话：{sessionLoc.folder}</span>
-							</div>
+								<Text className={styles.note}>当前会话：{sessionLoc.folder}</Text>
+							</Stack>
 						) : null}
-					</div>
+					</Field.Root>
 
-					<label className={styles.label}>
-						<span>可选目标样本路径</span>
-						<input
-							className={styles.input}
+					<Field.Root>
+						<Field.Label>可选目标样本路径</Field.Label>
+						<Input
 							placeholder="可选：样本文件路径，如 ~/app.apk 或 ./target"
 							value={targetPath}
 							onChange={(e) => setTargetPath(e.target.value)}
 							data-cyber-target-input
 						/>
-					</label>
+					</Field.Root>
 
-					<p className={styles.fieldHint}>
-						{mode === "pentest"
-							? "创建后将显示授权范围编辑、范围检查、证据与报告导出。"
-							: "创建后将管理 Ghidra/IDA/Rizin 等 MCP 工具、样本切换与自定义 MCP。"}
-					</p>
+					<Text className={styles.note}>{MODES.find((m) => m.id === mode)?.after}</Text>
 
 					{localError || createAction.error ? (
 						<Banner kind="error">{localError ?? createAction.error}</Banner>
 					) : null}
 
-					<div className={styles.row}>
-						<Button
-							hierarchy="primary"
-							pending={createAction.pending}
-							disabled={createAction.pending}
-							onClick={() => void startCreate("create")}
-							data-cyber-engage-create
-						>
-							创建工作区并进入 {mode === "pentest" ? "渗透" : "逆向"} 模式
-						</Button>
-					</div>
+					<Button
+						hierarchy="primary"
+						pending={createAction.pending}
+						disabled={createAction.pending}
+						onClick={() => void startCreate("create")}
+						data-cyber-engage-create
+					>
+						创建工作区并进入 {modeText} 模式
+					</Button>
 
-					<details className={styles.details}>
-						<summary className={styles.summary}>绑定已有 Cyber 工作区目录</summary>
-						<Stack gap="small" align="stretch" style={{ marginTop: 8 }}>
-							<input
-								className={styles.input}
-								placeholder="已有工作区目录，如 ~/work/pentest-20261228"
-								value={bindDir}
-								onChange={(e) => setBindDir(e.target.value)}
-								data-cyber-bind-dir
-							/>
-							<div>
-								<Button
-									density="compact"
-									hierarchy="secondary"
-									disabled={!bindDir.trim() || createAction.pending}
-									pending={createAction.pending}
-									onClick={() => void startCreate("bind")}
-									data-cyber-engage-bind
-								>
-									绑定目录并进入 {mode === "pentest" ? "渗透" : "逆向"}
-								</Button>
-							</div>
-						</Stack>
-					</details>
+					<Collapsible.Root open={bindOpen} onOpenChange={setBindOpen}>
+						<Collapsible.Trigger className={styles.trigger}>
+							{bindOpen ? <ExpandMoreIcon /> : <ChevronRightIcon />}
+							<span>绑定已有 Cyber 工作区目录</span>
+						</Collapsible.Trigger>
+						<Collapsible.Panel className={styles.triggerPanel}>
+							<Stack gap="small" align="stretch">
+								<Input
+									placeholder="已有工作区目录，如 ~/work/pentest-20261228"
+									value={bindDir}
+									onChange={(e) => setBindDir(e.target.value)}
+									data-cyber-bind-dir
+								/>
+								<Stack direction="row" wrap="wrap">
+									<Button
+										density="compact"
+										hierarchy="secondary"
+										disabled={!bindDir.trim() || createAction.pending}
+										pending={createAction.pending}
+										onClick={() => void startCreate("bind")}
+										data-cyber-engage-bind
+									>
+										绑定目录并进入 {modeText}
+									</Button>
+								</Stack>
+							</Stack>
+						</Collapsible.Panel>
+					</Collapsible.Root>
 				</Stack>
-			</div>
-		</div>
+			</Card>
+		</Stack>
 	);
 }
 

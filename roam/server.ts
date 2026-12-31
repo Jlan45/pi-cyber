@@ -323,6 +323,70 @@ export default defineFacet((host, self) => {
 					);
 				},
 
+				setMachineGui: async (args, ctx) => {
+					const current = snapshot();
+					// Not bound yet: the machine is only remembered, for the engage that binds a workspace.
+					if (!current.workspaceDir) {
+						return change((draft) => ({ ...draft, machineId: args.machine }), ctx);
+					}
+					// Bound: the workspace moves to the new machine. A directory given is bound as it is; else a workspace
+					// of the same name is created there. The scope (domains, IPs, rules) is written over, as it is
+					// portable; the targets are files on the old machine and stay listed, to be added again from there.
+					const { env } = await envFor(args.machine, ctx);
+					const ensured = await ensureEngagementWorkspace(
+						env,
+						{
+							mode: current.mode,
+							...(args.workspaceDir ? { workspaceDir: args.workspaceDir } : {}),
+							...(current.engagementName ? { name: current.engagementName } : {}),
+						},
+						ctx,
+					);
+					const scope = await saveScopeMergedEnv(
+						env,
+						ensured.workspaceDir,
+						{
+							inScope: current.inScope,
+							outOfScope: current.outOfScope,
+							allowAlways: current.allowAlways,
+							authorization: current.authorization,
+							noiseProfile: current.noiseProfile,
+							enforcement: current.enforcement,
+							notes: current.scopeNotes,
+						},
+						ctx,
+					);
+					let ledger = cloneLedger(DEFAULT_LEDGER_VIEW);
+					try {
+						ledger = await loadLedgerViewEnv(env, ensured.workspaceDir, ctx);
+					} catch {
+						ledger = cloneLedger(DEFAULT_LEDGER_VIEW);
+					}
+					await change(
+						(draft) => ({
+							...draft,
+							machineId: args.machine,
+							workspaceDir: ensured.workspaceDir,
+							engagementName: ensured.engagementName,
+							...scopeFields(scope),
+						}),
+						ctx,
+					);
+					await changeGui(
+						(draft) => ({
+							...draft,
+							ledger,
+							notice: {
+								kind: "ok",
+								text: `执行机器已更换，工作区 ${ensured.engagementName} 已就绪；原机器上的目标文件需要重新添加`,
+								at: nowIso(),
+							},
+						}),
+						ctx,
+					);
+					return snapshot();
+				},
+
 				saveScopeGui: async (changeArgs, ctx) => {
 					const current = snapshot();
 					if (current.workspaceDir) {

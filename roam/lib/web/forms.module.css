@@ -1,0 +1,13 @@
+/* The approval forms' layout: the request's words, its code, the answer row. Layout only, Elanor tokens only. */
+
+.text {
+	margin: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.note {
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}

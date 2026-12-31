@@ -1,0 +1,45 @@
+/* What `shared-ui.tsx` draws beyond Elanor's parts: layout only, Elanor tokens only (see DESIGN.md). */
+
+.locationRow {
+	align-items: center;
+}
+
+.locationText {
+	flex: 1 1 12rem;
+	min-inline-size: 0;
+}
+
+/* Above a modal's backdrop and viewport, so a dropdown inside the workbench modal stays clickable. */
+.selectPositioner {
+	z-index: 2000;
+}
+
+.note {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.headingRow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+}
+
+.headingRow > :last-child {
+	margin-inline-start: auto;
+}
+
+.pre {
+	margin: 0;
+	padding: var(--semantic-dimension-space-padding-small);
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--semantic-color-background-fill-secondary);
+	font: var(--semantic-typography-code-small);
+	white-space: pre-wrap;
+	word-break: break-word;
+	max-block-size: 32rem;
+	overflow: auto;
+}

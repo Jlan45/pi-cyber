@@ -59,7 +59,6 @@ import { messages } from "./messages.ts";
 import { cyberPlugin } from "./plugin.ts";
 
 const CYBER_KIND = CyberSessionKind.name;
-const CYBER_READ = ["cyber"] as const;
 const CYBER_READ_GUI = ["cyber", "gui"] as const;
 
 const OpenControlCommand = {
@@ -143,7 +142,6 @@ export default defineFacet((_host, self) => {
 		part: cyberPlugin.id("composer-hub-controls"),
 		component: CyberComposerControls,
 	});
-	composerPart(self, { slot: "below", part: cyberPlugin.id("composer-hud"), component: CyberHudButton });
 	composerPart(self, {
 		slot: "suggestions",
 		part: cyberPlugin.id("cyber-slash"),
@@ -336,28 +334,6 @@ function CyberComposerControls({ where }: ComposerButtonProps) {
 			</IconButton>
 			{modal ? <CyberHubModal {...modal} /> : null}
 		</>
-	);
-}
-
-function CyberHudButton({ where }: ComposerButtonProps) {
-	const session = where.session;
-	const { open, modal } = useOpenCyberHub(session as SessionId);
-	if (!session) return null;
-	return (
-		<>
-			<CyberHudBound session={session} onOpen={open} />
-			{modal ? <CyberHubModal {...modal} /> : null}
-		</>
-	);
-}
-
-function CyberHudBound({ session, onOpen }: { readonly session: SessionId; readonly onOpen: () => void }) {
-	const hold = useSessionCyberHold(session, CYBER_READ);
-	const mode = hold.kind === "ready" && hold.held.data.cyber ? hold.held.data.cyber.mode : "off";
-	return (
-		<Button hierarchy="tertiary" density="compact" onClick={onOpen} data-cyber-hud-hub>
-			{mode === "pentest" ? "Cyber · 渗透中" : mode === "reverse" ? "Cyber · 逆向中" : "Cyber"}
-		</Button>
 	);
 }
 

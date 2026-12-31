@@ -1,0 +1,90 @@
+/* The MCP page's layout: its toolbar card, the grid of server cards, the custom-server form, the tool-path fold. */
+
+.page {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	min-inline-size: 0;
+}
+
+.end {
+	margin-inline-start: auto;
+}
+
+.grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+	gap: var(--semantic-dimension-space-gap-small);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.gridNarrow {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.server {
+	min-inline-size: 0;
+}
+
+/* A custom server's row: its checkbox and name, its command, its timeout, its remove button. */
+.customRow {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	flex-wrap: wrap;
+	padding: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-x-small);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-fill-ghost-neutral);
+}
+
+.customRowBody {
+	flex: 1 1 12rem;
+	min-inline-size: 0;
+}
+
+.customRows {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.path {
+	overflow-wrap: anywhere;
+}
+
+.note {
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+/* A fold inside an unpadded card: its trigger carries the card's padding. */
+.fold {
+	align-items: flex-start;
+}
+
+.foldTrigger {
+	padding: var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-medium);
+}
+
+.fold {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.foldPanel {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding-block-start: var(--semantic-dimension-space-gap-x-small);
+}
+

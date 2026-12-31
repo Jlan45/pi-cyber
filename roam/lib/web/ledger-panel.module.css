@@ -1,0 +1,132 @@
+/* The evidence ledger's layout: its figure grids, the action bar's fields, the fold's trigger and the gap list.
+   Elanor tokens only. */
+
+.root {
+	min-inline-size: 0;
+}
+
+/* Elanor's key/value grid, spread over the card: a key and its value side by side, as many pairs per row as fit. */
+.figures {
+	inline-size: 100%;
+	grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+}
+
+.figureValue {
+	font: var(--semantic-typography-heading-app-4);
+	letter-spacing: var(--semantic-typography-heading-app-4-letter-spacing);
+}
+
+.note {
+	font: var(--semantic-typography-ui-tertiary);
+	color: var(--semantic-color-text-secondary);
+}
+
+.subheading {
+	font: var(--semantic-typography-ui-secondary);
+	font-weight: var(--semantic-font-weight-ui-emphasis);
+}
+
+.rowEnd {
+	margin-inline-start: auto;
+}
+
+.fields {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+
+.breakAll {
+	word-break: break-all;
+}
+
+.tabList {
+	align-self: flex-start;
+}
+
+.tabPanel {
+	padding-block-start: var(--semantic-dimension-space-gap-small);
+}
+
+/* The fold's trigger: a plain full-width button (Base UI's Collapsible.Trigger has no look of its own). */
+.trigger {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	inline-size: 100%;
+	padding: var(--semantic-dimension-space-padding-x-small) 0;
+	background: none;
+	border: none;
+	font: inherit;
+	color: inherit;
+	cursor: pointer;
+	text-align: start;
+}
+
+.triggerLead {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	flex: 0 0 auto;
+}
+
+.triggerEnd {
+	display: inline-flex;
+	align-items: center;
+	margin-inline-start: auto;
+	flex: 0 0 auto;
+}
+
+.title {
+	font-weight: var(--semantic-font-weight-ui-emphasis);
+	overflow-wrap: anywhere;
+	min-inline-size: 0;
+}
+
+.triggerPanel {
+	padding-block: var(--semantic-dimension-space-gap-x-small) var(--semantic-dimension-space-gap-small);
+}
+
+.pre {
+	margin: 0;
+	padding: var(--semantic-dimension-space-padding-small);
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--semantic-color-background-fill-secondary);
+	font: var(--semantic-typography-code-secondary);
+	white-space: pre-wrap;
+	word-break: break-word;
+	max-block-size: 32rem;
+	overflow: auto;
+}
+
+.preNegative {
+	color: var(--semantic-color-text-negative);
+}
+
+.gapList {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	display: flex;
+	flex-direction: column;
+	max-block-size: 16rem;
+	overflow-y: auto;
+}
+
+.gapItem {
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-small);
+	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	overflow-wrap: anywhere;
+}
+
+.gapItem:last-child {
+	border-block-end: none;
+}

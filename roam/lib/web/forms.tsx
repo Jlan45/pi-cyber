@@ -1,7 +1,8 @@
-import { Button, Stack, Text } from "@earendil-works/elanor-react";
+import { Button, CodeSnippet, InlineCode, Stack, Text } from "@earendil-works/elanor-react";
 import type { RequestFormProps } from "@earendil-works/pi-roam/v1/web";
 import type { ReactNode } from "react";
-import styles from "./cyber-gui.module.css";
+import styles from "./forms.module.css";
+import { Banner, Chip } from "./shared-ui.tsx";
 
 interface ShellProps {
 	text: string;
@@ -20,24 +21,15 @@ function renderShell(p: ShellProps) {
 	const finished = status !== "open" || mine !== undefined;
 	return (
 		<Stack gap="small" align="stretch">
-			<Text style={{ fontSize: 12.5, whiteSpace: "pre-wrap", margin: 0, lineHeight: 1.5 }}>{p.text}</Text>
+			<Text className={styles.text}>{p.text}</Text>
 			{p.meta}
-			{p.code ? <pre className={styles.pre}>{p.code}</pre> : null}
+			{p.code ? <CodeSnippet>{p.code}</CodeSnippet> : null}
 			{finished ? (
-				<div className={styles.row}>
-					<span
-						className={styles.badge}
-						style={
-							mine
-								? mine.allow
-									? { background: "rgba(22,163,74,0.14)", color: "#16a34a" }
-									: { background: "rgba(220,38,38,0.14)", color: "#dc2626" }
-								: { background: "rgba(100,116,139,0.15)", color: "#64748b" }
-						}
-					>
+				<Stack align="start">
+					<Chip semantic={mine ? (mine.allow ? "positive" : "negative") : "neutral"}>
 						{mine ? (mine.allow ? "已允许执行" : "已拒绝") : `审批已结束 (${status})`}
-					</span>
-				</div>
+					</Chip>
+				</Stack>
 			) : canAnswer ? (
 				<Stack direction="row" gap="small" wrap="wrap">
 					<Button
@@ -61,13 +53,9 @@ function renderShell(p: ShellProps) {
 					</Button>
 				</Stack>
 			) : (
-				<Text style={{ fontSize: 12, margin: 0 }}>等待有权限的成员审批…</Text>
+				<Text className={styles.note}>等待有权限的成员审批…</Text>
 			)}
-			{failed ? (
-				<p className={styles.permissionNote} style={{ background: "rgba(220,38,38,0.1)", color: "#dc2626" }}>
-					提交未成功，请检查网络后重试。
-				</p>
-			) : null}
+			{failed ? <Banner kind="error">提交未成功，请检查网络后重试。</Banner> : null}
 		</Stack>
 	);
 }
@@ -83,13 +71,11 @@ export function BashApprovalForm(
 		code: props.input.command,
 		meta:
 			props.input.targets && props.input.targets.length > 0 ? (
-				<div className={styles.row}>
+				<Stack direction="row" gap="xSmall" wrap="wrap">
 					{props.input.targets.slice(0, 6).map((t) => (
-						<code key={t} className={styles.monoChip}>
-							{t}
-						</code>
+						<InlineCode key={t}>{t}</InlineCode>
 					))}
-				</div>
+				</Stack>
 			) : undefined,
 		answer: props.answer,
 		status: props.status,

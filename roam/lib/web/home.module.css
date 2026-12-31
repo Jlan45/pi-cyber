@@ -1,0 +1,91 @@
+/* The Cyber task center's layout (its header, create form, migration card and task list): layout only, Elanor
+ * tokens only (see DESIGN.md). */
+
+.root {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-large);
+	inline-size: 100%;
+	max-inline-size: 60rem;
+	block-size: 100%;
+	margin-inline: auto;
+	padding: var(--semantic-dimension-space-padding-large);
+	overflow-y: auto;
+	color: var(--semantic-color-text-primary);
+}
+
+.note {
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.grow {
+	flex: 1 1 0;
+	min-inline-size: 0;
+}
+
+.end {
+	margin-inline-start: auto;
+}
+
+/* The header's icon, title and aside chip. */
+.headerRow {
+	flex-wrap: wrap;
+}
+
+/* The two mode choices: a card each, side by side while there is room. */
+.modes {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: stretch;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.mode {
+	flex: 1 1 16rem;
+	min-inline-size: 0;
+}
+
+.modeButton {
+	inline-size: 100%;
+	justify-content: flex-start;
+}
+
+/* The host's location picker sits in a row above the machine and folder inputs. */
+.pickerRow {
+	position: relative;
+	inline-size: fit-content;
+	max-inline-size: 100%;
+	padding: var(--semantic-dimension-space-padding-xx-small);
+}
+
+.workersInput {
+	inline-size: 5rem;
+}
+
+/* The in-progress card's action row under the finalizing notice. */
+.progressCard {
+	inline-size: 100%;
+}
+
+.taskRow {
+	padding-block: var(--semantic-dimension-space-padding-x-small);
+	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+}
+
+.taskRow:last-child {
+	border-block-end: none;
+}
+
+/* The Coding rail's "新建 Cyber 任务" entry under New: the rail's row shape (gap none, the row's inset). */
+.railNew {
+	min-inline-size: 0;
+	padding: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-x-small);
+	border-radius: var(--semantic-dimension-radius-small);
+}
+
+.railNewAction {
+	flex: 1;
+	justify-content: flex-start;
+}

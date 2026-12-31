@@ -1,8 +1,8 @@
-import { Button } from "@earendil-works/elanor-react";
+import { Button, Card, Field, Heading, Input, Stack, Text, TextArea } from "@earendil-works/elanor-react";
 import { useState } from "react";
 import type { CyberStateData } from "../../contract.ts";
-import styles from "./cyber-gui.module.css";
-import { Banner, type CyberHubHeld, CyberSelect, useHubActions } from "./shared-ui.tsx";
+import styles from "./scope-panel.module.css";
+import { Banner, Chip, type CyberHubHeld, CyberSelect, useHubActions } from "./shared-ui.tsx";
 
 interface ListEditorProps {
 	readonly title: string;
@@ -15,6 +15,7 @@ interface ListEditorProps {
 	readonly onChange: (next: string[]) => void;
 }
 
+/** One scope list (in_scope, out_of_scope, allow_always): a field that adds entries and the entries themselves. */
 function ListEditor({ title, hint, placeholder, values, canEdit, inputAttrs, addAttrs, onChange }: ListEditorProps) {
 	const [draft, setDraft] = useState("");
 	const add = () => {
@@ -27,61 +28,66 @@ function ListEditor({ title, hint, placeholder, values, canEdit, inputAttrs, add
 		setDraft("");
 	};
 	return (
-		<div className={styles.card}>
-			<div className={styles.cardHeader}>
-				<div className={styles.col} style={{ gap: 2 }}>
-					<p className={styles.cardTitle}>{title}</p>
-					<span className={styles.fieldHint}>{hint}</span>
-				</div>
-				<span className={styles.chip}>{values.length}</span>
-			</div>
-			<div className={styles.row}>
-				<input
-					className={styles.input}
-					style={{ flex: 1, minWidth: 140 }}
-					placeholder={placeholder}
-					aria-label={`${title} 输入`}
-					value={draft}
-					disabled={!canEdit}
-					onChange={(e) => setDraft(e.target.value)}
-					onKeyDown={(e) => {
-						if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-							e.preventDefault();
-							add();
-						}
-					}}
-					{...inputAttrs}
-				/>
-				<Button
-					density="compact"
-					hierarchy="secondary"
-					disabled={!canEdit || !draft.trim()}
-					onClick={add}
-					{...addAttrs}
-				>
-					添加
-				</Button>
-			</div>
-			{values.length > 0 ? (
-				<div className={styles.listBox}>
-					{values.map((v) => (
-						<div key={v} className={styles.listItem}>
-							<span className={styles.listItemValue}>{v}</span>
-							<Button
-								density="compact"
-								hierarchy="tertiary"
-								disabled={!canEdit}
-								onClick={() => onChange(values.filter((x) => x !== v))}
-							>
-								移除
-							</Button>
-						</div>
-					))}
-				</div>
-			) : (
-				<span className={styles.mutedSmall}>尚未添加条目</span>
-			)}
-		</div>
+		<Card>
+			<Stack gap="small" align="stretch">
+				<Stack direction="row" align="center" gap="xSmall">
+					<Heading level={4}>{title}</Heading>
+					<span className={styles.end}>
+						<Chip>{values.length}</Chip>
+					</span>
+				</Stack>
+				<Field.Root disabled={!canEdit}>
+					<Field.Description>{hint}</Field.Description>
+					<Stack direction="row" align="center" gap="xSmall" wrap="wrap">
+						<Input
+							className={styles.inlineField}
+							placeholder={placeholder}
+							aria-label={`${title} 输入`}
+							value={draft}
+							onValueChange={(next: string) => setDraft(next)}
+							onKeyDown={(e) => {
+								if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+									e.preventDefault();
+									add();
+								}
+							}}
+							{...inputAttrs}
+						/>
+						<Button
+							density="compact"
+							hierarchy="secondary"
+							disabled={!canEdit || !draft.trim()}
+							onClick={add}
+							{...addAttrs}
+						>
+							添加
+						</Button>
+					</Stack>
+				</Field.Root>
+				{values.length > 0 ? (
+					<ul className={styles.list} aria-label={title}>
+						{values.map((v) => (
+							<li key={v} className={styles.item}>
+								<Text className={styles.itemValue} render={<span />}>
+									{v}
+								</Text>
+								<Button
+									density="compact"
+									hierarchy="tertiary"
+									disabled={!canEdit}
+									aria-label={`移除 ${v}`}
+									onClick={() => onChange(values.filter((x) => x !== v))}
+								>
+									移除
+								</Button>
+							</li>
+						))}
+					</ul>
+				) : (
+					<Text className={styles.note}>尚未添加条目</Text>
+				)}
+			</Stack>
+		</Card>
 	);
 }
 
@@ -142,16 +148,18 @@ function ScopePanelInner({
 		{ id: "block", label: "block · 越界硬拦", desc: "越界命令直接拒绝执行" },
 	];
 
+	const scopeCheck = held.data.gui.scopeCheck;
+
 	return (
-		<div className={styles.col}>
-			<div className={styles.card} data-cyber-enforcement-card="true">
-				<div className={styles.col} style={{ gap: 6 }}>
-					<p className={styles.sectionTitle}>Scope 护栏开关（点击立即生效，无需翻到底部保存）</p>
-					<span className={styles.fieldHint}>
+		<Stack className={styles.page} gap="medium" align="stretch">
+			<Card data-cyber-enforcement-card="true">
+				<Stack gap="small" align="stretch">
+					<Heading level={4}>Scope 护栏开关（点击立即生效，无需翻到底部保存）</Heading>
+					<Text className={styles.note}>
 						当前模式：{enforcement} — scope 的目标清单仍用于提示词与资产归属；只有切到 confirm / block
 						才会按目标外主机拦截。
-					</span>
-					<div className={styles.row} style={{ flexWrap: "wrap" }}>
+					</Text>
+					<Stack direction="row" align="center" gap="xSmall" wrap="wrap">
 						{quickModes.map((m) => (
 							<Button
 								key={m.id}
@@ -168,9 +176,9 @@ function ScopePanelInner({
 								{m.label}
 							</Button>
 						))}
-					</div>
-				</div>
-			</div>
+					</Stack>
+				</Stack>
+			</Card>
 			{state.mode !== "pentest" ? (
 				<Banner>当前未处于渗透模式；仍可预先编辑授权范围，进入渗透模式或检查范围时会立即使用这份配置。</Banner>
 			) : null}
@@ -204,126 +212,130 @@ function ScopePanelInner({
 				/>
 			</div>
 
-			<div className={styles.card}>
-				<p className={styles.sectionTitle}>护栏策略</p>
-				<div className={styles.gridNarrow}>
-					<div className={styles.label}>
-						<span>授权状态 authorization</span>
-						<CyberSelect
-							value={authorization}
-							disabled={!canEdit}
-							onChange={(v) => setAuthorization(v as CyberStateData["authorization"])}
-							options={[
-								{ value: "explicit", label: "explicit — 已获明确授权" },
-								{ value: "assumed", label: "assumed — 推定授权（需谨慎）" },
-								{ value: "unknown", label: "unknown — 未确认授权" },
-							]}
-						/>
+			<Card>
+				<Stack gap="small" align="stretch">
+					<Heading level={4}>护栏策略</Heading>
+					<div className={styles.gridNarrow}>
+						<Field.Root disabled={!canEdit}>
+							<Field.Label>授权状态 authorization</Field.Label>
+							<CyberSelect
+								value={authorization}
+								disabled={!canEdit}
+								onChange={(v) => setAuthorization(v as CyberStateData["authorization"])}
+								options={[
+									{ value: "explicit", label: "explicit — 已获明确授权" },
+									{ value: "assumed", label: "assumed — 推定授权（需谨慎）" },
+									{ value: "unknown", label: "unknown — 未确认授权" },
+								]}
+							/>
+						</Field.Root>
+						<Field.Root disabled={!canEdit}>
+							<Field.Label>噪音档位 noise_profile</Field.Label>
+							<CyberSelect
+								value={noiseProfile}
+								disabled={!canEdit}
+								onChange={(v) => setNoiseProfile(v as CyberStateData["noiseProfile"])}
+								options={[
+									{ value: "quiet", label: "quiet — 低噪音（慢速/单线程）" },
+									{ value: "balanced", label: "balanced — 均衡（默认）" },
+									{ value: "aggressive", label: "aggressive — 高并发（需确认）" },
+								]}
+							/>
+						</Field.Root>
+						<Field.Root disabled={!canEdit}>
+							<Field.Label>Scope 作用模式 enforcement</Field.Label>
+							<CyberSelect
+								value={enforcement}
+								disabled={!canEdit}
+								onChange={(v) => setEnforcement(v as CyberStateData["enforcement"])}
+								options={[
+									{ value: "off", label: "off — 仅作为目标声明（默认，不做 scope 拦截）" },
+									{ value: "confirm", label: "confirm — 越界人工确认审批" },
+									{ value: "block", label: "block — 硬拦截" },
+									{ value: "prompt-only", label: "prompt-only — 仅提示约束" },
+								]}
+							/>
+						</Field.Root>
 					</div>
-					<div className={styles.label}>
-						<span>噪音档位 noise_profile</span>
-						<CyberSelect
-							value={noiseProfile}
-							disabled={!canEdit}
-							onChange={(v) => setNoiseProfile(v as CyberStateData["noiseProfile"])}
-							options={[
-								{ value: "quiet", label: "quiet — 低噪音（慢速/单线程）" },
-								{ value: "balanced", label: "balanced — 均衡（默认）" },
-								{ value: "aggressive", label: "aggressive — 高并发（需确认）" },
-							]}
+					<Field.Root disabled={!canEdit}>
+						<Field.Label>授权说明 notes</Field.Label>
+						<TextArea
+							rows={2}
+							placeholder="记录客户授权单、允许时间窗口与特殊限制…"
+							value={notes}
+							onValueChange={(next: string) => setNotes(next)}
 						/>
-					</div>
-					<div className={styles.label}>
-						<span>Scope 作用模式 enforcement</span>
-						<CyberSelect
-							value={enforcement}
+					</Field.Root>
+					<Stack direction="row" align="center" gap="xSmall" wrap="wrap">
+						<Button
+							hierarchy="primary"
+							density="compact"
 							disabled={!canEdit}
-							onChange={(v) => setEnforcement(v as CyberStateData["enforcement"])}
-							options={[
-								{ value: "off", label: "off — 仅作为目标声明（默认，不做 scope 拦截）" },
-								{ value: "confirm", label: "confirm — 越界人工确认审批" },
-								{ value: "block", label: "block — 硬拦截" },
-								{ value: "prompt-only", label: "prompt-only — 仅提示约束" },
-							]}
-						/>
-					</div>
-				</div>
-				<label className={styles.label}>
-					<span>授权说明 notes</span>
-					<textarea
-						className={styles.textarea}
-						rows={2}
-						placeholder="记录客户授权单、允许时间窗口与特殊限制…"
-						value={notes}
-						disabled={!canEdit}
-						onChange={(e) => setNotes(e.target.value)}
-					/>
-				</label>
-				<div className={styles.rowBetween}>
-					<Button
-						hierarchy="primary"
-						density="compact"
-						disabled={!canEdit}
-						pending={action.pending}
-						onClick={save}
-						data-cyber-scope-save
-					>
-						保存授权范围
-					</Button>
-					<Button
-						hierarchy="tertiary"
-						density="compact"
-						disabled={!canEdit}
-						onClick={() => {
-							setInScope(state.inScope);
-							setOutOfScope(state.outOfScope);
-							setAllowAlways(state.allowAlways);
-							setAuthorization(state.authorization);
-							setNoiseProfile(state.noiseProfile);
-							setEnforcement(state.enforcement);
-							setNotes(state.scopeNotes);
-						}}
-					>
-						重置为已保存配置
-					</Button>
-				</div>
-			</div>
+							pending={action.pending}
+							onClick={save}
+							data-cyber-scope-save
+						>
+							保存授权范围
+						</Button>
+						<Button
+							hierarchy="tertiary"
+							density="compact"
+							disabled={!canEdit}
+							onClick={() => {
+								setInScope(state.inScope);
+								setOutOfScope(state.outOfScope);
+								setAllowAlways(state.allowAlways);
+								setAuthorization(state.authorization);
+								setNoiseProfile(state.noiseProfile);
+								setEnforcement(state.enforcement);
+								setNotes(state.scopeNotes);
+							}}
+						>
+							重置为已保存配置
+						</Button>
+					</Stack>
+				</Stack>
+			</Card>
 
-			<div className={styles.card}>
-				<div className={styles.col} style={{ gap: 2 }}>
-					<p className={styles.sectionTitle}>实时范围检查</p>
-					<span className={styles.fieldHint}>输入域名、IP 或 URL，直接按当前已保存的范围与排除规则判定。</span>
-				</div>
-				<div className={styles.row}>
-					<input
-						className={styles.input}
-						style={{ flex: 1, minWidth: 150 }}
-						placeholder="输入要检查的目标，例如 example.com"
-						value={checkTarget}
-						onChange={(e) => setCheckTarget(e.target.value)}
-						data-cyber-check-input
-					/>
-					<Button
-						density="compact"
-						hierarchy="secondary"
-						disabled={!canEdit || !checkTarget.trim()}
-						pending={action.pending}
-						onClick={() => void runEdit((edit, ctx) => edit.checkTargetGui({ target: checkTarget.trim() }, ctx))}
-						data-cyber-check-run
-					>
-						检查范围
-					</Button>
-				</div>
-				{held.data.gui.scopeCheck.text ? (
-					<div
-						className={`${styles.notice} ${held.data.gui.scopeCheck.ok ? styles.noticeOk : styles.noticeError}`}
-						data-cyber-check-result
-						data-cyber-check-ok={String(held.data.gui.scopeCheck.ok)}
-					>
-						{held.data.gui.scopeCheck.text}
-					</div>
-				) : null}
-			</div>
-		</div>
+			<Card>
+				<Stack gap="small" align="stretch">
+					<Heading level={4}>实时范围检查</Heading>
+					<Field.Root>
+						<Field.Description>输入域名、IP 或 URL，直接按当前已保存的范围与排除规则判定。</Field.Description>
+						<Stack direction="row" align="center" gap="xSmall" wrap="wrap">
+							<Input
+								className={styles.inlineField}
+								placeholder="输入要检查的目标，例如 example.com"
+								aria-label="要检查的目标"
+								value={checkTarget}
+								onValueChange={(next: string) => setCheckTarget(next)}
+								data-cyber-check-input
+							/>
+							<Button
+								density="compact"
+								hierarchy="secondary"
+								disabled={!canEdit || !checkTarget.trim()}
+								pending={action.pending}
+								onClick={() =>
+									void runEdit((edit, ctx) => edit.checkTargetGui({ target: checkTarget.trim() }, ctx))
+								}
+								data-cyber-check-run
+							>
+								检查范围
+							</Button>
+						</Stack>
+					</Field.Root>
+					{scopeCheck.text ? (
+						<Banner
+							kind={scopeCheck.ok ? "ok" : "error"}
+							data-cyber-check-result
+							data-cyber-check-ok={String(scopeCheck.ok)}
+						>
+							{scopeCheck.text}
+						</Banner>
+					) : null}
+				</Stack>
+			</Card>
+		</Stack>
 	);
 }

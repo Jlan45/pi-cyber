@@ -1,13 +1,29 @@
-import { Dropdown, Stack } from "@earendil-works/elanor-react";
+import {
+	type ChipSemantic,
+	Dropdown,
+	Chip as ElanorChip,
+	EmptyState,
+	InlineCode,
+	Notice,
+	Stack,
+	Text,
+} from "@earendil-works/elanor-react";
 import type { Context, SessionId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import type { Location } from "@earendil-works/pi-roam/v1/harness";
-import { type ThingViewProps, useAction, useComponent, usePopup, useThings } from "@earendil-works/pi-roam/v1/web";
+import {
+	PolicyIcon,
+	type ThingViewProps,
+	useAction,
+	useComponent,
+	usePopup,
+	useThings,
+} from "@earendil-works/pi-roam/v1/web";
 import { LocationPicker, useConversationLocation, useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import { Component, type CSSProperties, type ReactNode, useMemo } from "react";
 import type { CyberSessionKind, CyberStateData } from "../../contract.ts";
 import { makeOp, type QueuedOpInput } from "../op-types.ts";
-import styles from "./cyber-gui.module.css";
+import styles from "./shared.module.css";
 
 export type CyberSelectOption = {
 	readonly value: string;
@@ -140,44 +156,76 @@ export function useMachineList(workspace: WorkspaceId): { machines: readonly Mac
 	}, [listed]);
 }
 
-const SEVERITY_COLORS: Record<string, { bg: string; fg: string; label: string }> = {
-	critical: { bg: "rgba(220,38,38,0.14)", fg: "#dc2626", label: "严重" },
-	high: { bg: "rgba(234,88,12,0.14)", fg: "#ea580c", label: "高危" },
-	medium: { bg: "rgba(202,138,4,0.16)", fg: "#ca8a04", label: "中危" },
-	low: { bg: "rgba(37,99,235,0.14)", fg: "#2563eb", label: "低危" },
-	info: { bg: "rgba(100,116,139,0.16)", fg: "#64748b", label: "信息" },
+/** Elanor chip semantics for a status: positive = done, warning = pending, negative = failed, neutral = the rest. */
+const STATUS_SEMANTICS: Record<string, { readonly semantic: ChipSemantic; readonly label: string }> = {
+	verified: { semantic: "positive", label: "已实证" },
+	candidate: { semantic: "warning", label: "候选" },
+	false_positive: { semantic: "neutral", label: "误报" },
+	fixed: { semantic: "positive", label: "已修复" },
+	running: { semantic: "neutral", label: "运行中" },
+	starting: { semantic: "neutral", label: "启动中" },
+	checking: { semantic: "neutral", label: "检查中" },
+	completed: { semantic: "positive", label: "已完成" },
+	cancelled: { semantic: "neutral", label: "已取消" },
+	stopped: { semantic: "neutral", label: "已停止" },
+	idle: { semantic: "neutral", label: "空闲" },
+	error: { semantic: "negative", label: "错误" },
+	failed: { semantic: "negative", label: "失败" },
+	applied: { semantic: "positive", label: "已采纳" },
+	rejected: { semantic: "negative", label: "已拒绝" },
+	open: { semantic: "warning", label: "待处理" },
+	proposed: { semantic: "warning", label: "待审核" },
+	done: { semantic: "positive", label: "完成" },
+	exhausted: { semantic: "warning", label: "穷尽" },
+	blocked: { semantic: "negative", label: "受阻" },
+	paused: { semantic: "warning", label: "暂停" },
+	met: { semantic: "positive", label: "已达成" },
+	abandoned: { semantic: "neutral", label: "已放弃" },
 };
 
-export function SeverityBadge({ severity }: { readonly severity: string }) {
-	const key = severity.toLowerCase();
-	const c = SEVERITY_COLORS[key] ?? SEVERITY_COLORS.info!;
+const SEVERITY_SEMANTICS: Record<string, { readonly semantic: ChipSemantic; readonly label: string }> = {
+	critical: { semantic: "negative", label: "严重" },
+	high: { semantic: "negative", label: "高危" },
+	medium: { semantic: "warning", label: "中危" },
+	low: { semantic: "neutral", label: "低危" },
+	info: { semantic: "neutral", label: "信息" },
+};
+
+function statusChip(
+	status: string,
+	label: string | undefined,
+	rest: Readonly<Record<string, string | undefined>>,
+	extra?: Readonly<Record<string, string>>,
+) {
+	const known = STATUS_SEMANTICS[status];
 	return (
-		<span className={styles.badge} style={{ background: c.bg, color: c.fg }}>
-			{c.label} · {severity}
-		</span>
+		<ElanorChip.Root
+			variant="soft"
+			density="compact"
+			semantic={known?.semantic ?? "neutral"}
+			data-status={status}
+			{...rest}
+			{...(extra ?? {})}
+		>
+			<ElanorChip.Label>{label ?? known?.label ?? status}</ElanorChip.Label>
+		</ElanorChip.Root>
 	);
 }
 
-const STATUS_COLORS: Record<string, { bg: string; fg: string; label?: string }> = {
-	verified: { bg: "rgba(22,163,74,0.14)", fg: "#16a34a", label: "已实证" },
-	candidate: { bg: "rgba(217,119,6,0.15)", fg: "#d97706", label: "候选" },
-	false_positive: { bg: "rgba(100,116,139,0.15)", fg: "#64748b", label: "误报" },
-	fixed: { bg: "rgba(22,163,74,0.14)", fg: "#16a34a", label: "已修复" },
-	running: { bg: "rgba(37,99,235,0.14)", fg: "#2563eb", label: "运行中" },
-	starting: { bg: "rgba(37,99,235,0.14)", fg: "#2563eb", label: "启动中" },
-	checking: { bg: "rgba(37,99,235,0.14)", fg: "#2563eb", label: "检查中" },
-	completed: { bg: "rgba(22,163,74,0.14)", fg: "#16a34a", label: "已完成" },
-	cancelled: { bg: "rgba(100,116,139,0.15)", fg: "#64748b", label: "已取消" },
-	stopped: { bg: "rgba(100,116,139,0.15)", fg: "#64748b", label: "已停止" },
-	idle: { bg: "rgba(100,116,139,0.15)", fg: "#64748b", label: "空闲" },
-	error: { bg: "rgba(220,38,38,0.14)", fg: "#dc2626", label: "错误" },
-	failed: { bg: "rgba(220,38,38,0.14)", fg: "#dc2626", label: "失败" },
-	applied: { bg: "rgba(22,163,74,0.14)", fg: "#16a34a", label: "已采纳" },
-	rejected: { bg: "rgba(220,38,38,0.14)", fg: "#dc2626", label: "已拒绝" },
-	open: { bg: "rgba(217,119,6,0.15)", fg: "#d97706", label: "待处理" },
-	proposed: { bg: "rgba(217,119,6,0.15)", fg: "#d97706", label: "待审核" },
-};
+/** A finding's severity as a chip (negative / warning / neutral). */
+export function SeverityBadge({ severity }: { readonly severity: string }) {
+	const known = SEVERITY_SEMANTICS[severity.toLowerCase()];
+	return (
+		<ElanorChip.Root variant="soft" density="compact" semantic={known?.semantic ?? "neutral"}>
+			<ElanorChip.Label>
+				{known ? `${known.label} · ` : ""}
+				{severity}
+			</ElanorChip.Label>
+		</ElanorChip.Root>
+	);
+}
 
+/** A row's status as a chip; `label` overrides the words, the `data-*` rest passes through (`data-cyber-mcp-status`). */
 export function StatusBadge({
 	status,
 	label,
@@ -187,18 +235,27 @@ export function StatusBadge({
 	readonly label?: string;
 	readonly [key: `data-${string}`]: string | undefined;
 }) {
-	const c = STATUS_COLORS[status] ?? { bg: "rgba(100,116,139,0.15)", fg: "#64748b", label: status };
+	return statusChip(status, label, rest);
+}
+
+/** A quiet label (a count, a kind): Elanor's soft chip. */
+export function Chip({
+	children,
+	semantic = "neutral",
+	...rest
+}: {
+	readonly children: ReactNode;
+	readonly semantic?: ChipSemantic;
+	readonly [key: `data-${string}`]: string | undefined;
+}) {
 	return (
-		<span className={styles.badge} style={{ background: c.bg, color: c.fg }} {...rest}>
-			{label ?? c.label ?? status}
-		</span>
+		<ElanorChip.Root variant="soft" density="compact" semantic={semantic} {...rest}>
+			<ElanorChip.Label>{children}</ElanorChip.Label>
+		</ElanorChip.Root>
 	);
 }
 
-export function Chip({ children }: { readonly children: ReactNode }) {
-	return <span className={styles.chip}>{children}</span>;
-}
-
+/** A page's notice: Elanor's `Notice` (negative for an error, information otherwise), dismissible where `onClose` is given. */
 export function Banner({
 	kind = "info",
 	children,
@@ -210,36 +267,46 @@ export function Banner({
 	readonly onClose?: () => void;
 	readonly [key: `data-${string}`]: string | undefined;
 }) {
-	const cls = kind === "error" ? styles.noticeError : kind === "ok" ? styles.noticeOk : styles.noticeInfo;
 	return (
-		<div className={`${styles.notice} ${cls}`} {...rest}>
-			<div style={{ flex: 1, minWidth: 0, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{children}</div>
-			{onClose ? (
-				<button type="button" className={styles.closeTextButton} aria-label="关闭提示" onClick={onClose}>
-					✕
-				</button>
-			) : null}
-		</div>
+		<Notice.Root
+			defaultOpen
+			semantic={kind === "error" ? "negative" : "information"}
+			onOpenChange={(open) => {
+				if (!open) onClose?.();
+			}}
+			{...rest}
+		>
+			<Notice.Icon />
+			<Notice.Detail>
+				<Text>{children}</Text>
+			</Notice.Detail>
+			{onClose ? <Notice.Close aria-label="关闭提示" /> : null}
+		</Notice.Root>
 	);
 }
 
-export function EmptyBox({ text }: { readonly text: string }) {
+/** A page with nothing in it yet: Elanor's empty state around one sentence. */
+export function EmptyBox({ text, action }: { readonly text: string; readonly action?: ReactNode }) {
 	return (
-		<div className={styles.card} style={{ alignItems: "center", textAlign: "center", padding: 20 }}>
-			<p className={styles.subtle}>{text}</p>
-		</div>
+		<EmptyState.Root>
+			<EmptyState.Illustration>
+				<PolicyIcon aria-hidden />
+			</EmptyState.Illustration>
+			<EmptyState.Body>
+				<EmptyState.Copy>
+					<EmptyState.Title level={3}>{text}</EmptyState.Title>
+				</EmptyState.Copy>
+				{action ? <EmptyState.Actions>{action}</EmptyState.Actions> : null}
+			</EmptyState.Body>
+		</EmptyState.Root>
 	);
-}
-
-export function PermissionHint({ canEdit }: { readonly canEdit: boolean }) {
-	if (canEdit) return null;
-	return <p className={styles.permissionNote}>当前账号在该工作区没有修改权限（需要 Edit 权限）。</p>;
 }
 
 interface BoundaryState {
 	error: string | null;
 }
 
+/** Keeps one page's failure to that page: the error as a notice, the rest of the hub standing. */
 export class SafeBoundary extends Component<
 	{ readonly children: ReactNode; readonly fallback?: ReactNode },
 	BoundaryState
@@ -256,9 +323,23 @@ export class SafeBoundary extends Component<
 	}
 }
 
+/** An action's error under its form, as a notice. */
 export function CardActionError({ error }: { readonly error?: string | undefined }) {
 	if (!error) return null;
 	return <Banner kind="error">{error}</Banner>;
+}
+
+/** What a reader without Edit is told. */
+export function PermissionHint({ canEdit }: { readonly canEdit: boolean }) {
+	if (canEdit) return null;
+	return (
+		<Notice.Root defaultOpen semantic="warning">
+			<Notice.Icon />
+			<Notice.Detail>
+				<Text>当前账号在该工作区没有修改权限（需要 Edit 权限）。</Text>
+			</Notice.Detail>
+		</Notice.Root>
+	);
 }
 
 /** Session runtime folder display + native folder picker that moves the session location when allowed. */
@@ -285,14 +366,14 @@ export function SessionLocationBox({
 
 	return (
 		<Stack gap="small" align="stretch">
-			<div className={styles.rowBetween} style={{ position: "relative" }}>
-				<div className={styles.col} style={{ gap: 2, flex: 1 }}>
-					<span className={styles.fieldHint}>会话运行目录{chosen ? ` · 机器 ${chosen.machine}` : ""}</span>
-					<code className={styles.code} data-cyber-session-folder>
+			<Stack direction="row" align="center" gap="small" wrap="wrap" className={styles.locationRow}>
+				<Stack gap="xxSmall" align="stretch" className={styles.locationText}>
+					<Text className={styles.note}>会话运行目录{chosen ? ` · 机器 ${chosen.machine}` : ""}</Text>
+					<InlineCode data-cyber-session-folder>
 						{chosen ? chosen.folder : location.kind === "loading" ? "读取中…" : "未设置目录"}
-					</code>
-				</div>
-				<SafeBoundary fallback={<span className={styles.mutedSmall}>可在会话标题栏切换目录</span>}>
+					</InlineCode>
+				</Stack>
+				<SafeBoundary fallback={<Text className={styles.note}>可在会话标题栏切换目录</Text>}>
 					{Picker ? (
 						<Picker
 							workspace={workspace}
@@ -302,12 +383,12 @@ export function SessionLocationBox({
 							look={look}
 						/>
 					) : (
-						<span className={styles.mutedSmall}>目录选择器暂不可用</span>
+						<Text className={styles.note}>目录选择器暂不可用</Text>
 					)}
 				</SafeBoundary>
-			</div>
+			</Stack>
 			{!move && agentHold.kind === "ready" ? (
-				<span className={styles.fieldHint}>当前账号没有会话 Configure 权限，位置仅只读显示。</span>
+				<Text className={styles.note}>当前账号没有会话 Configure 权限，位置仅只读显示。</Text>
 			) : null}
 			{moveAction.error ? <Banner kind="error">{moveAction.error}</Banner> : null}
 		</Stack>

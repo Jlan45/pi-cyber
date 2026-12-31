@@ -1,0 +1,36 @@
+/* The swarm steps view's own layout around the Timeline parts: layout only, Elanor tokens only (see DESIGN.md). */
+
+.view {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	min-inline-size: 0;
+}
+
+/* The heading row's end slot (the "显示最近 …" chip): pushed to the row's end. */
+.end {
+	margin-inline-start: auto;
+}
+
+.note {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+/* The steps list scrolls on its own (the view's title stays); it follows its end as steps come. */
+.list {
+	min-inline-size: 0;
+	max-block-size: 32rem;
+	overflow: auto;
+	padding-inline-end: var(--semantic-dimension-space-gap-x-small);
+}
+
+/* How a failed step says so at the end of its line: the negative text colour. */
+.failure {
+	color: var(--semantic-color-text-negative);
+}
+
+/* The middle dot between the parts at a line's end: not read, with a space either side. */
+.separator {
+	margin-inline: var(--semantic-dimension-space-gap-xx-small);
+}

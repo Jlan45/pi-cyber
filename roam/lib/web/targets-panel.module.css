@@ -1,0 +1,45 @@
+/* The Targets page's layout: the add-target card, the grid of registered targets, the session location card. */
+
+.page {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	min-inline-size: 0;
+}
+
+.section {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+}
+
+.end {
+	margin-inline-start: auto;
+}
+
+.inlineField {
+	flex: 1 1 auto;
+	min-inline-size: 10rem;
+}
+
+.grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.target {
+	min-inline-size: 0;
+}
+
+/* A path or a source line: code that may be long, wrapped anywhere. */
+.path {
+	overflow-wrap: anywhere;
+}
+
+.note {
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}

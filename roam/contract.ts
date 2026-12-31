@@ -366,6 +366,7 @@ const CyberSessionKindV1 = cyberPlugin.thing("session", {
 const V2_NEW_METHODS = [
 	"engageGui",
 	"setModeGui",
+	"setMachineGui",
 	"saveScopeGui",
 	"addTargetGui",
 	"removeTargetGui",
@@ -388,6 +389,11 @@ const CyberSessionKindV2 = CyberSessionKindV1.evolve((e) =>
 		.addState("gui", CyberGuiData)
 		.addMethod("engageGui", GuiEngageInput, CyberStateMethodResult)
 		.addMethod("setModeGui", obj({ mode: CyberMode, machine: opt(str({ max: 200 })) }), CyberStateMethodResult)
+		.addMethod(
+			"setMachineGui",
+			obj({ machine: str({ max: 200 }), workspaceDir: opt(str({ max: 4096 })) }),
+			CyberStateMethodResult,
+		)
 		.addMethod("saveScopeGui", CyberScopeChange, CyberStateMethodResult)
 		.addMethod(
 			"addTargetGui",

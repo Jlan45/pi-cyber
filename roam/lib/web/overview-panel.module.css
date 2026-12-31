@@ -1,0 +1,62 @@
+/* The overview page's layout: its card grid, the engage form's fields and the fold's trigger. Elanor tokens only. */
+
+.root {
+	min-inline-size: 0;
+}
+
+.grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+
+.fields {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+/* A card's caption, as Elanor's Card names its metric. */
+.label {
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.note {
+	font: var(--semantic-typography-ui-tertiary);
+	color: var(--semantic-color-text-secondary);
+}
+
+.readOnlyValue {
+	display: flex;
+	align-items: center;
+	min-block-size: var(--semantic-dimension-size-medium);
+}
+
+.grow {
+	flex: 1 1 12rem;
+	min-inline-size: 0;
+}
+
+.breakAll {
+	word-break: break-all;
+}
+
+/* The fold's trigger: a plain full-width button (Base UI's Collapsible.Trigger has no look of its own). */
+.trigger {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	inline-size: 100%;
+	padding: var(--semantic-dimension-space-padding-x-small) 0;
+	background: none;
+	border: none;
+	font: inherit;
+	font-weight: var(--semantic-font-weight-ui-emphasis);
+	color: inherit;
+	cursor: pointer;
+	text-align: start;
+}
+
+.triggerPanel {
+	padding-block-start: var(--semantic-dimension-space-gap-x-small);
+}

@@ -1,0 +1,192 @@
+/* The graph board's layout: the SVG canvas, its legend and the detail card beside it. The canvas's own node and
+   edge colours are data-driven (set in swarm-graph.tsx); everything here uses Elanor tokens. */
+
+.headingRow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+}
+
+.headingRow > :last-child {
+	margin-inline-start: auto;
+}
+
+.headingEnd {
+	margin-inline-start: auto;
+}
+
+.note {
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.graphLayout {
+	display: flex;
+	flex-direction: row;
+	align-items: stretch;
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+
+@media (width < 1100px) {
+	.graphLayout {
+		flex-direction: column;
+	}
+}
+
+/* The canvas surface: a dotted grid under the SVG. */
+.graphBoard {
+	flex: 1 1 auto;
+	min-inline-size: 0;
+	position: relative;
+	border-radius: var(--semantic-dimension-radius-medium);
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	background:
+		radial-gradient(circle at 1px 1px, var(--semantic-color-border-secondary) 1px, transparent 0) 0 0 / 22px
+		22px,
+		var(--semantic-color-background-fill-ghost-neutral);
+	padding: var(--semantic-dimension-space-padding-xx-small) var(--semantic-dimension-space-padding-xx-small)
+		var(--semantic-dimension-space-gap-large);
+}
+
+.graphSvg {
+	display: block;
+	inline-size: 100%;
+	block-size: auto;
+	max-block-size: 38rem;
+	user-select: none;
+}
+
+.graphNode {
+	cursor: pointer;
+}
+
+.graphNode:hover {
+	filter: brightness(1.12);
+}
+
+/* A running node breathes (opacity only: no colour of its own). */
+.graphNode[data-tone="running"] > circle,
+.graphNode[data-tone="running"] > rect {
+	animation: graphNodePulse 1.6s ease-in-out infinite;
+}
+
+@keyframes graphNodePulse {
+	0%,
+	100% {
+		opacity: 1;
+	}
+
+	50% {
+		opacity: 0.55;
+	}
+}
+
+.graphNode:focus-visible {
+	outline: none;
+}
+
+.graphNode:focus-visible > circle,
+.graphNode:focus-visible > rect {
+	stroke: var(--semantic-color-text-primary);
+	stroke-width: 2.6;
+}
+
+.graphNodeText {
+	font-size: 10px;
+	font-weight: var(--semantic-font-weight-ui-selected);
+	font-family: var(--semantic-font-family-ui, ui-sans-serif, system-ui, sans-serif);
+	pointer-events: none;
+	user-select: none;
+}
+
+.graphLegend {
+	position: absolute;
+	inset-inline: var(--semantic-dimension-space-padding-x-small);
+	inset-block-end: var(--semantic-dimension-space-padding-xx-small);
+	display: flex;
+	flex-direction: row;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-small);
+	font: var(--semantic-typography-ui-tertiary);
+	color: var(--semantic-color-text-secondary);
+	pointer-events: none;
+}
+
+.graphLegend span {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+}
+
+.graphLegend i {
+	inline-size: 9px;
+	block-size: 9px;
+	border-radius: 50%;
+	display: inline-block;
+}
+
+.graphDetailHint {
+	flex: 0 0 19rem;
+	border-radius: var(--semantic-dimension-radius-medium);
+	border: var(--semantic-dimension-border-width-small) dashed var(--semantic-color-border-secondary);
+	padding: var(--semantic-dimension-space-padding-small);
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.graphDetail {
+	flex: 0 0 21rem;
+	inline-size: 21rem;
+	max-block-size: 40rem;
+	overflow-y: auto;
+	border-radius: var(--semantic-dimension-radius-medium);
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	background: var(--semantic-color-background-fill-ghost-neutral);
+	padding: var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-medium);
+}
+
+@media (width < 1100px) {
+	.graphDetail,
+	.graphDetailHint {
+		flex: 1 1 auto;
+		inline-size: auto;
+		max-block-size: none;
+	}
+}
+
+.graphDetailDot {
+	flex: 0 0 10px;
+	inline-size: 10px;
+	block-size: 10px;
+	border-radius: 50%;
+	display: inline-block;
+}
+
+.graphDetailSummary {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	-webkit-user-select: text;
+	user-select: text;
+}
+
+.outcome {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-small);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-fill-secondary);
+}
+
+.stepsListCompact {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	overflow-y: auto;
+}

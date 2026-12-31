@@ -2,7 +2,20 @@
 // Click/form driven: creates a fresh session workspace, makes its CyberSessionKind thing, engages the workspace
 // (and optional initial scope and dual-graph swarm run), then opens the Cyber console or session.
 
-import { Button, Stack } from "@earendil-works/elanor-react";
+import {
+	Button,
+	Card,
+	Checkbox,
+	type ChipSemantic,
+	EmptyState,
+	Field,
+	Heading,
+	Input,
+	SelectionControlAndLabel,
+	Stack,
+	Text,
+	TextArea,
+} from "@earendil-works/elanor-react";
 import {
 	type Context,
 	type FolderPath,
@@ -46,9 +59,10 @@ import {
 import { messages } from "../../messages.ts";
 import type { HomeTaskItem } from "../graph/home-api.ts";
 import { CyberHomeTasks } from "../graph/home-api.ts";
-import styles from "./cyber-gui.module.css";
+import styles from "./home.module.css";
 import {
 	Banner,
+	Chip,
 	type CyberHubHeld,
 	CyberSelect,
 	type MachineOption,
@@ -102,11 +116,12 @@ export function CyberHomeTile({ onTile }: HomeTileProps) {
 	return null;
 }
 
-/** Coding rail header button directly below New. */
+/** Coding rail header button directly below New: the rail's own row shape (as Coding's New), tertiary and compact. */
 export function CyberNewTaskRailButton() {
 	return (
-		<div style={{ padding: "4px 8px" }} data-cyber="rail-new-cyber-wrap">
+		<Stack direction="row" align="center" className={styles.railNew} data-cyber="rail-new-cyber-wrap">
 			<Button
+				className={styles.railNewAction}
 				density="compact"
 				hierarchy="tertiary"
 				iconStart={<PolicyIcon />}
@@ -115,7 +130,7 @@ export function CyberNewTaskRailButton() {
 			>
 				新建 Cyber 任务
 			</Button>
-		</div>
+		</Stack>
 	);
 }
 
@@ -590,88 +605,98 @@ function CyberHomeContent() {
 				return st;
 		}
 	};
+	const statusSemantic = (st: string): ChipSemantic => {
+		switch (st) {
+			case "running":
+				return "neutral";
+			case "paused":
+				return "warning";
+			case "done":
+				return "positive";
+			case "failed":
+			case "timeout":
+				return "negative";
+			default:
+				return "neutral";
+		}
+	};
 
 	return (
-		<div
-			className={styles.root}
-			style={{ maxWidth: 960, margin: "0 auto", padding: 20, overflowY: "auto", height: "100%" }}
-			data-cyber="home-cyber-app"
-		>
-			<div className={styles.card} style={{ marginBottom: 16 }}>
-				<div className={styles.row} style={{ justifyContent: "space-between" }}>
-					<div className={styles.row}>
-						<PolicyIcon />
-						<div>
-							<h2 className={styles.welcomeTitle} style={{ margin: 0 }}>
-								Cyber 任务中心
-							</h2>
-							<p className={styles.subtle} style={{ margin: 0 }}>
-								一键创建独立的会话与安全工作区：授权范围、证据、逆向 MCP 与多 Agent 双图蜂群都绑定到新会话。
-							</p>
-						</div>
-					</div>
-					<span className={styles.chip}>无需斜杠命令 · 全点击完成</span>
-				</div>
-			</div>
+		<div className={styles.root} data-cyber="home-cyber-app">
+			<Card>
+				<Stack direction="row" align="center" gap="medium" className={styles.headerRow}>
+					<PolicyIcon />
+					<Stack gap="xSmall" className={styles.grow}>
+						<Heading level={2}>Cyber 任务中心</Heading>
+						<Text className={styles.note}>
+							一键创建独立的会话与安全工作区：授权范围、证据、逆向 MCP 与多 Agent 双图蜂群都绑定到新会话。
+						</Text>
+					</Stack>
+					<Chip>无需斜杠命令 · 全点击完成</Chip>
+				</Stack>
+			</Card>
 
-			<div className={styles.card} style={{ marginBottom: 16 }} data-cyber="home-quick-create">
+			<Card data-cyber="home-quick-create">
 				<Stack gap="medium" align="stretch">
-					<div className={styles.welcomeModes}>
-						<button
-							type="button"
-							className={`${styles.modeCard} ${mode === "pentest" ? "" : ""}`}
-							aria-pressed={mode === "pentest"}
-							style={mode === "pentest" ? { borderColor: "#2563eb" } : undefined}
-							onClick={() => pickMode("pentest")}
-							data-cyber="home-mode-pentest"
-						>
-							<span className={styles.modeCardIcon}>
-								<TerminalIcon />
-							</span>
-							<span className={styles.cardTitle}>渗透测试 Pentest</span>
-							<span className={styles.subtle}>Scope 护栏、证据、漏洞核验与双图蜂群遍历。</span>
-						</button>
-						<button
-							type="button"
-							className={`${styles.modeCard} ${mode === "reverse" ? styles.modeCardReverse : ""}`}
-							aria-pressed={mode === "reverse"}
-							style={mode === "reverse" ? { borderColor: "#7c3aed" } : undefined}
-							onClick={() => pickMode("reverse")}
-							data-cyber="home-mode-reverse"
-						>
-							<span className={styles.modeCardIcon}>
-								<CodeIcon />
-							</span>
-							<span className={styles.cardTitle}>逆向工程 Reverse</span>
-							<span className={styles.subtle}>Ghidra / IDA / jadx MCP 复用与多视角逆向蜂群。</span>
-						</button>
-					</div>
+					<Stack direction="row" align="stretch" gap="small" wrap="wrap">
+						<Card className={styles.mode}>
+							<Stack gap="xSmall" align="stretch">
+								<Button
+									className={styles.modeButton}
+									hierarchy={mode === "pentest" ? "secondary" : "tertiary"}
+									aria-pressed={mode === "pentest"}
+									iconStart={<TerminalIcon />}
+									onClick={() => pickMode("pentest")}
+									data-cyber="home-mode-pentest"
+								>
+									渗透测试 Pentest
+								</Button>
+								<Text className={styles.note}>Scope 护栏、证据、漏洞核验与双图蜂群遍历。</Text>
+								{mode === "pentest" ? <Chip semantic="positive">当前模式</Chip> : null}
+							</Stack>
+						</Card>
+						<Card className={styles.mode}>
+							<Stack gap="xSmall" align="stretch">
+								<Button
+									className={styles.modeButton}
+									hierarchy={mode === "reverse" ? "secondary" : "tertiary"}
+									aria-pressed={mode === "reverse"}
+									iconStart={<CodeIcon />}
+									onClick={() => pickMode("reverse")}
+									data-cyber="home-mode-reverse"
+								>
+									逆向工程 Reverse
+								</Button>
+								<Text className={styles.note}>Ghidra / IDA / jadx MCP 复用与多视角逆向蜂群。</Text>
+								{mode === "reverse" ? <Chip semantic="positive">当前模式</Chip> : null}
+							</Stack>
+						</Card>
+					</Stack>
 
-					<label className={styles.label}>
-						<span>任务名称</span>
-						<input
-							className={styles.input}
+					<Field.Root>
+						<Field.Label>任务名称</Field.Label>
+						<Input
 							value={name}
 							placeholder="例如 target-login-audit"
-							onChange={(e) => {
+							onValueChange={(value) => {
 								nameEdited.current = true;
-								setName(e.target.value);
+								setName(value);
 							}}
 							data-cyber="home-task-name"
 						/>
-					</label>
+					</Field.Root>
 
-					<div className={styles.label}>
-						<span>任务模型（主会话与蜂群 Planner / Worker 共用）</span>
+					<Field.Root>
+						<Field.Label>任务模型（主会话与蜂群 Planner / Worker 共用）</Field.Label>
 						{ModelPickerView ? (
 							<SafeBoundary
 								fallback={
-									<span className={styles.fieldHint}>
+									<Field.Description>
 										模型选择器暂不可用；当前默认模型：
 										{chosenModel
 											? `${chosenModel.model}（${chosenModel.thinking}）`
 											: "未选择（无模型的会话无法运行模型对话）"}
-									</span>
+									</Field.Description>
 								}
 							>
 								<ModelPickerView
@@ -683,20 +708,20 @@ function CyberHomeContent() {
 								/>
 							</SafeBoundary>
 						) : (
-							<span className={styles.fieldHint}>
+							<Field.Description>
 								当前默认模型：
 								{chosenModel
 									? `${chosenModel.model}（${chosenModel.thinking}）`
 									: "未选择（无模型的会话无法运行模型对话）"}
-							</span>
+							</Field.Description>
 						)}
-					</div>
+					</Field.Root>
 
-					<div className={styles.label}>
-						<span>执行机器与工作区目录</span>
-						<SafeBoundary fallback={<span className={styles.fieldHint}>可直接输入下方机器与目录</span>}>
+					<Field.Root>
+						<Field.Label>执行机器与工作区目录</Field.Label>
+						<SafeBoundary fallback={<Field.Description>可直接输入下方机器与目录</Field.Description>}>
 							{Picker ? (
-								<div style={{ position: "relative", width: "fit-content", maxWidth: "100%", padding: 4 }}>
+								<div className={styles.pickerRow}>
 									<Picker
 										workspace={PI_WORKSPACE}
 										takes="folder"
@@ -710,9 +735,9 @@ function CyberHomeContent() {
 								</div>
 							) : null}
 						</SafeBoundary>
-						<div className={styles.row} style={{ marginTop: 4 }}>
+						<Stack direction="row" align="center" gap="small" wrap="wrap">
 							<CyberSelect
-								style={{ width: 200 }}
+								style={{ inlineSize: 200, maxInlineSize: "100%" }}
 								ariaLabel="执行机器"
 								value={machineId}
 								onChange={setMachineId}
@@ -724,82 +749,82 @@ function CyberHomeContent() {
 									...machineOptions.map((m) => ({ value: m.id, label: m.name })),
 								]}
 							/>
-							<input
-								className={styles.input}
-								style={{ flex: 1, minWidth: 200 }}
+							<Input
+								className={styles.grow}
 								placeholder={
 									bindExisting ? "现有工作区目录绝对路径（必填）" : "工作区父目录（留空由服务端默认目录创建）"
 								}
 								aria-label="工作区目录"
 								value={folder}
-								onChange={(e) => setFolder(e.target.value)}
+								onValueChange={setFolder}
 								data-cyber="home-task-folder"
 							/>
-						</div>
-						<label className={styles.row} style={{ marginTop: 6, cursor: "pointer" }}>
-							<input
-								type="checkbox"
-								checked={bindExisting}
-								onChange={(e) => setBindExisting(e.target.checked)}
-								data-cyber="home-task-bind-existing"
-							/>
-							<span className={styles.fieldHint}>
-								绑定已有工作区目录（不新建子目录，直接复用其中的 scope/证据）
-							</span>
-						</label>
-					</div>
+						</Stack>
+						<SelectionControlAndLabel
+							control={
+								<Checkbox.Root
+									checked={bindExisting}
+									onCheckedChange={setBindExisting}
+									data-cyber="home-task-bind-existing"
+								>
+									<Checkbox.Indicator />
+								</Checkbox.Root>
+							}
+						>
+							绑定已有工作区目录（不新建子目录，直接复用其中的 scope/证据）
+						</SelectionControlAndLabel>
+					</Field.Root>
 
-					<label className={styles.label}>
-						<span>初始授权范围 in_scope（可选，逗号或空格分隔域名/IP/CIDR）</span>
-						<input
-							className={styles.input}
+					<Field.Root>
+						<Field.Label>初始授权范围 in_scope（可选，逗号或空格分隔域名/IP/CIDR）</Field.Label>
+						<Input
 							value={inScopeText}
 							placeholder="例如 *.example.com, 10.0.0.0/24"
-							onChange={(e) => setInScopeText(e.target.value)}
+							onValueChange={setInScopeText}
 							data-cyber="home-task-scope"
 						/>
-					</label>
+					</Field.Root>
 
 					{mode === "reverse" ? (
-						<label className={styles.label}>
-							<span>初始样本路径（可选，绝对路径或相对路径）</span>
-							<input
-								className={styles.input}
+						<Field.Root>
+							<Field.Label>初始样本路径（可选，绝对路径或相对路径）</Field.Label>
+							<Input
 								value={targetPath}
 								placeholder="例如 /path/to/app.apk"
-								onChange={(e) => setTargetPath(e.target.value)}
+								onValueChange={setTargetPath}
 								data-cyber="home-task-target"
 							/>
-						</label>
+						</Field.Root>
 					) : null}
 
-					<div className={styles.label}>
-						<span>创建后立即启动多 Agent 蜂群目标（可选——填写后建完即自动跑双图蜂群）</span>
-						<textarea
-							className={styles.textarea}
+					<Field.Root>
+						<Field.Label>创建后立即启动多 Agent 蜂群目标（可选——填写后建完即自动跑双图蜂群）</Field.Label>
+						<TextArea
 							rows={2}
 							value={swarmGoal}
 							placeholder="留空则只创建工作区与范围；填写后自动启动 Planner + Worker 蜂群遍历所有路径"
-							onChange={(e) => setSwarmGoal(e.target.value)}
+							onValueChange={setSwarmGoal}
 							data-cyber="home-task-swarm-goal"
 						/>
-						<div className={styles.row} style={{ marginTop: 4 }}>
-							<span className={styles.fieldHint}>蜂群并发 worker 数</span>
-							<input
-								className={styles.input}
-								type="number"
+						<Stack direction="row" align="center" gap="small">
+							<Text className={styles.note} render={<span />}>
+								蜂群并发 worker 数
+							</Text>
+							<Input
+								className={styles.workersInput}
+								inputMode="numeric"
+								pattern="[0-9]*"
 								min={1}
 								max={16}
-								style={{ width: 80 }}
 								value={swarmWorkers}
-								onChange={(e) => setSwarmWorkers(e.target.value)}
+								onValueChange={setSwarmWorkers}
 								data-cyber="home-task-workers"
 							/>
-						</div>
-					</div>
+						</Stack>
+					</Field.Root>
 
-					<div className={styles.label}>
-						<span>创建完成后打开</span>
+					<Field.Root>
+						<Field.Label>创建完成后打开</Field.Label>
 						<CyberSelect
 							value={afterOpen}
 							onChange={(v) => setAfterOpen(v as "cyber" | "session")}
@@ -809,7 +834,7 @@ function CyberHomeContent() {
 								{ value: "session", label: "会话聊天页（Coding 会话 + Cyber 侧栏）" },
 							]}
 						/>
-					</div>
+					</Field.Root>
 
 					{localError ? (
 						<Banner kind="error" data-cyber="home-task-error">
@@ -818,14 +843,14 @@ function CyberHomeContent() {
 					) : null}
 
 					{pending ? (
-						<div className={styles.card}>
+						<Card className={styles.progressCard}>
 							<FinalizeCreatedTask
 								key={`${pending.thing}-${retryNonce}`}
 								init={pending}
 								onDone={handleInitDone}
 								onFailed={handleInitFailed}
 							/>
-							<div className={styles.row} style={{ marginTop: 8 }}>
+							<Stack direction="row" align="center" gap="small" wrap="wrap">
 								<Button
 									density="compact"
 									hierarchy="secondary"
@@ -864,11 +889,11 @@ function CyberHomeContent() {
 								>
 									关闭进度提示
 								</Button>
-							</div>
-						</div>
+							</Stack>
+						</Card>
 					) : null}
 
-					<div className={styles.row}>
+					<Stack direction="row">
 						<Button
 							hierarchy="primary"
 							disabled={createAction.pending || Boolean(pending)}
@@ -878,100 +903,113 @@ function CyberHomeContent() {
 						>
 							{swarmGoal.trim() ? "创建 Cyber 任务并启动蜂群" : "创建 Cyber 任务"}
 						</Button>
-					</div>
+					</Stack>
 				</Stack>
-			</div>
+			</Card>
 
 			{rootSessions.map((s) => (
 				<CyberSessionProbe key={s.workspace} workspace={s.workspace} name={s.name} onCyber={onCyberProbe} />
 			))}
 
 			{pendingMigration.length > 0 || migrateNote ? (
-				<div className={styles.card} data-cyber="home-migrate-card" style={{ marginBottom: 16 }}>
-					<p className={styles.sectionTitle}>把 Cyber 任务从 Coding 列表搬进「{CYBER_HUB_NAME}」空间</p>
-					<p className={styles.subtle}>
-						下面这些会话是 Cyber 任务，但目前还挂在 Coding 侧栏的会话列表里；移到「{CYBER_HUB_NAME}
-						」空间后，Coding 侧栏里只会剩编码会话，Cyber 任务统一收进这个空间。
-					</p>
-					{pendingMigration.length > 0 ? (
-						<div className={styles.row} style={{ flexWrap: "wrap", marginTop: 4 }}>
-							{pendingMigration.map((s) => (
-								<span key={s.workspace} className={styles.monoChip}>
-									{s.name || s.workspace.slice(0, 8)}
-								</span>
-							))}
-						</div>
-					) : null}
-					<div className={styles.row} style={{ marginTop: 6 }}>
-						<Button
-							density="compact"
-							hierarchy="primary"
-							disabled={migrating || createAction.pending || pendingMigration.length === 0}
-							data-cyber="home-migrate-btn"
-							onClick={() => void migrateSessions()}
-						>
-							移到「{CYBER_HUB_NAME}」空间（{pendingMigration.length}）
-						</Button>
-						{migrateNote ? (
-							<span className={styles.fieldHint} data-cyber="home-migrate-note">
-								{migrateNote}
-							</span>
+				<Card data-cyber="home-migrate-card">
+					<Stack gap="small" align="stretch">
+						<Heading level={3}>把 Cyber 任务从 Coding 列表搬进「{CYBER_HUB_NAME}」空间</Heading>
+						<Text className={styles.note}>
+							下面这些会话是 Cyber 任务，但目前还挂在 Coding 侧栏的会话列表里；移到「{CYBER_HUB_NAME}
+							」空间后，Coding 侧栏里只会剩编码会话，Cyber 任务统一收进这个空间。
+						</Text>
+						{pendingMigration.length > 0 ? (
+							<Stack direction="row" gap="xSmall" wrap="wrap">
+								{pendingMigration.map((s) => (
+									<Chip key={s.workspace}>{s.name || s.workspace.slice(0, 8)}</Chip>
+								))}
+							</Stack>
 						) : null}
-					</div>
-				</div>
+						<Stack direction="row" align="center" gap="small" wrap="wrap">
+							<Button
+								density="compact"
+								hierarchy="secondary"
+								disabled={migrating || createAction.pending || pendingMigration.length === 0}
+								data-cyber="home-migrate-btn"
+								onClick={() => void migrateSessions()}
+							>
+								移到「{CYBER_HUB_NAME}」空间（{pendingMigration.length}）
+							</Button>
+						</Stack>
+						{migrateNote ? (
+							<Banner kind="ok" data-cyber="home-migrate-note">
+								{migrateNote}
+							</Banner>
+						) : null}
+					</Stack>
+				</Card>
 			) : null}
 
-			<div className={styles.card}>
-				<div className={styles.row} style={{ justifyContent: "space-between" }}>
-					<strong>我可见的蜂群任务记录</strong>
-					<Button
-						density="compact"
-						hierarchy="tertiary"
-						onClick={() => void refreshTasks()}
-						data-cyber="home-tasks-refresh"
-					>
-						刷新
-					</Button>
-				</div>
-				{recentTasks.length === 0 ? (
-					<p className={styles.subtle}>
-						暂无蜂群任务记录。可在上方“创建后立即启动多 Agent
-						蜂群目标”填入目标实现建完即跑，或创建后进入控制台启动。
-					</p>
-				) : (
-					<div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
-						{recentTasks.map((item) => (
-							<div
-								key={item.runId}
-								className={styles.row}
-								style={{
-									justifyContent: "space-between",
-									borderBottom: "1px solid rgba(128,128,128,0.15)",
-									padding: "6px 0",
-								}}
-								data-cyber="home-task-row"
-								data-run-id={item.runId}
-							>
-								<div style={{ minWidth: 0, flex: 1 }}>
-									<div style={{ fontWeight: 500 }}>{item.goal}</div>
-									<div className={styles.fieldHint}>
-										{item.mode === "reverse" ? "逆向" : "渗透"} · {statusLabel(item.status)} ·{" "}
-										{new Date(item.updatedAt).toLocaleString()}
-									</div>
-								</div>
-								<Button
-									density="compact"
-									hierarchy="secondary"
-									onClick={() => openItem(item)}
-									data-cyber="home-task-open"
+			<Card>
+				<Stack gap="small" align="stretch">
+					<Stack direction="row" align="center" gap="small">
+						<Heading level={3}>我可见的蜂群任务记录</Heading>
+						<Button
+							className={styles.end}
+							density="compact"
+							hierarchy="tertiary"
+							onClick={() => void refreshTasks()}
+							data-cyber="home-tasks-refresh"
+						>
+							刷新
+						</Button>
+					</Stack>
+					{recentTasks.length === 0 ? (
+						<EmptyState.Root>
+							<EmptyState.Illustration>
+								<TerminalIcon aria-hidden />
+							</EmptyState.Illustration>
+							<EmptyState.Body>
+								<EmptyState.Copy>
+									<EmptyState.Title level={4}>暂无蜂群任务记录</EmptyState.Title>
+								</EmptyState.Copy>
+								<Text className={styles.note}>
+									可在上方“创建后立即启动多 Agent 蜂群目标”填入目标实现建完即跑，或创建后进入控制台启动。
+								</Text>
+							</EmptyState.Body>
+						</EmptyState.Root>
+					) : (
+						<Stack gap="xSmall" align="stretch">
+							{recentTasks.map((item) => (
+								<Stack
+									key={item.runId}
+									direction="row"
+									align="center"
+									gap="small"
+									className={styles.taskRow}
+									data-cyber="home-task-row"
+									data-run-id={item.runId}
 								>
-									打开
-								</Button>
-							</div>
-						))}
-					</div>
-				)}
-			</div>
+									<Stack gap="xSmall" className={styles.grow}>
+										<Text>{item.goal}</Text>
+										<Text className={styles.note}>
+											{item.mode === "reverse" ? "逆向" : "渗透"} ·{" "}
+											{new Date(item.updatedAt).toLocaleString()}
+										</Text>
+									</Stack>
+									<Chip semantic={statusSemantic(item.status)} data-status={item.status}>
+										{statusLabel(item.status)}
+									</Chip>
+									<Button
+										density="compact"
+										hierarchy="secondary"
+										onClick={() => openItem(item)}
+										data-cyber="home-task-open"
+									>
+										打开
+									</Button>
+								</Stack>
+							))}
+						</Stack>
+					)}
+				</Stack>
+			</Card>
 		</div>
 	);
 }

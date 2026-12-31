@@ -1,6 +1,16 @@
-import { Button, Modal } from "@earendil-works/elanor-react";
+import {
+	Button,
+	Chip as ElanorChip,
+	Heading,
+	IconButton,
+	Modal,
+	Stack,
+	Tabs,
+	Text,
+} from "@earendil-works/elanor-react";
 import type { SessionId, ThingId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import {
+	CloseIcon,
 	inEffectOf,
 	OpenInFullIcon,
 	PolicyIcon,
@@ -11,14 +21,16 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type CyberMode, CyberSessionKind, type GuiEngageInput } from "../../contract.ts";
-import styles from "./cyber-gui.module.css";
 import { CONTROL_TABS, type SwarmViewId, TAB_ITEMS } from "./cyber-pane-route.ts";
+import styles from "./hub.module.css";
 import { LedgerPanel } from "./ledger-panel.tsx";
 import { McpPanel } from "./mcp-panel.tsx";
 import { OverviewPanel } from "./overview-panel.tsx";
 import { ScopePanel } from "./scope-panel.tsx";
+import sharedStyles from "./shared.module.css";
 import {
 	Banner,
+	Chip,
 	type CyberHubHeld,
 	type HubTabId,
 	modeLabel,
@@ -51,19 +63,16 @@ export function HubModalFrame({
 			<Modal.Portal>
 				<Modal.Backdrop className={styles.modalBackdrop} />
 				<Modal.Viewport className={styles.modalViewport}>
-					<Modal.Popup
-						className={styles.modalPopup}
-						style={{ maxWidth: "min(1120px, 95vw)", width: "95vw", maxHeight: "90vh" }}
-					>
-						<div className={styles.modalHeader}>
-							<div className={styles.row}>
-								<TerminalIcon />
-								<Modal.Title className={styles.modalTitle}>{title}</Modal.Title>
-							</div>
-							<Modal.Close className={styles.subTabButton} aria-label="关闭 Cyber 窗口">
-								✕ 关闭
+					<Modal.Popup className={styles.modalPopup}>
+						<Stack direction="row" align="center" gap="small" className={styles.modalHeader}>
+							<TerminalIcon />
+							<Modal.Title className={styles.modalTitle}>{title}</Modal.Title>
+							<Modal.Close
+								render={<IconButton aria-label="关闭 Cyber 窗口" density="compact" hierarchy="tertiary" />}
+							>
+								<CloseIcon />
 							</Modal.Close>
-						</div>
+						</Stack>
 						<div className={styles.modalBody}>{children}</div>
 					</Modal.Popup>
 				</Modal.Viewport>
@@ -284,160 +293,137 @@ export function CyberHubView({
 	const stripItems = group === "control" ? CONTROL_TABS : TAB_ITEMS;
 
 	return (
-		<div
-			className={`${styles.root} ${!inModal && !session ? styles.rootCompact : ""}`}
-			data-cyber-hub
-			data-cyber-hub-mode={state.mode}
-		>
-			<div className={styles.topBar}>
-				<div className={styles.topBarRow}>
-					<div className={styles.titleGroup}>
-						<PolicyIcon />
-						<h3 className={styles.heading}>{swarmOnly ? "Cyber 蜂群协同" : "Cyber 安全工作台"}</h3>
-						<span
-							className={styles.badge}
-							style={{
-								background:
-									state.mode === "pentest"
-										? "rgba(234,88,12,0.14)"
-										: state.mode === "reverse"
-											? "rgba(37,99,235,0.14)"
-											: "rgba(128,128,128,0.16)",
-								color: state.mode === "pentest" ? "#ea580c" : state.mode === "reverse" ? "#2563eb" : "inherit",
-							}}
-							data-cyber-mode-badge={state.mode}
+		<div className={styles.root} data-cyber-hub data-cyber-hub-mode={state.mode}>
+			<header className={styles.header}>
+				<Stack direction="row" align="center" gap="small" wrap="wrap">
+					<PolicyIcon />
+					<Heading level={3}>{swarmOnly ? "Cyber 蜂群协同" : "Cyber 安全工作台"}</Heading>
+					<ElanorChip.Root
+						density="compact"
+						semantic={state.mode === "pentest" ? "warning" : "neutral"}
+						variant={state.mode === "reverse" ? "outline" : "soft"}
+						data-cyber-mode-badge={state.mode}
+					>
+						<ElanorChip.Label>{modeText}</ElanorChip.Label>
+					</ElanorChip.Root>
+					{gui.pendingOps.length > 0 ? <Chip>执行中 {gui.pendingOps.length}…</Chip> : null}
+					{!inModal ? (
+						<Button
+							className={styles.headerEnd}
+							density="compact"
+							hierarchy="tertiary"
+							iconStart={<OpenInFullIcon />}
+							onClick={() => (onExpand ? onExpand() : setExpandOpen(true))}
+							data-cyber-expand-hub
 						>
-							{modeText}
-						</span>
-						{gui.pendingOps.length > 0 ? (
-							<span className={styles.chip}>执行中 {gui.pendingOps.length}…</span>
-						) : null}
-					</div>
-					<div className={styles.row}>
-						{!inModal ? (
-							<Button
-								density="compact"
-								hierarchy="tertiary"
-								iconStart={<OpenInFullIcon />}
-								onClick={() => (onExpand ? onExpand() : setExpandOpen(true))}
-								data-cyber-expand-hub
-							>
-								放大窗口
-							</Button>
-						) : null}
-					</div>
-				</div>
+							放大窗口
+						</Button>
+					) : null}
+				</Stack>
+				{swarmOnly ? (
+					<Text className={sharedStyles.note}>
+						{state.engagementName || "未命名"} · {activeMachineName}
+					</Text>
+				) : (
+					<Stack direction="row" align="center" gap="small" wrap="wrap">
+						{/* The mode is one of three: Elanor's tabs as the segmented choice. */}
+						<Tabs.Root
+							className={styles.modeTabs}
+							value={state.mode}
+							onValueChange={(next) => {
+								if (next === "pentest" || next === "reverse" || next === "off") setMode(next);
+							}}
+						>
+							<Tabs.List aria-label="模式">
+								<Tabs.Tab
+									value="pentest"
+									disabled={!canEdit || action.pending}
+									data-cyber-mode-button="pentest"
+								>
+									渗透模式
+								</Tabs.Tab>
+								<Tabs.Tab
+									value="reverse"
+									disabled={!canEdit || action.pending}
+									data-cyber-mode-button="reverse"
+								>
+									逆向模式
+								</Tabs.Tab>
+								<Tabs.Tab value="off" disabled={!canEdit || action.pending} data-cyber-mode-button="off">
+									退出模式
+								</Tabs.Tab>
+							</Tabs.List>
+						</Tabs.Root>
+						<Text className={sharedStyles.note}>
+							{state.engagementName || "未命名"} · {activeMachineName}
+						</Text>
+					</Stack>
+				)}
+			</header>
+
+			<div className={styles.body}>
+				{engagePending ? <Banner kind="info">正在创建/绑定工作区目录并配置模式、技能与范围，请稍候…</Banner> : null}
+				{gui.notice.text ? (
+					<Banner
+						kind={gui.notice.kind}
+						onClose={canEdit ? () => void runEdit((edit, ctx) => edit.dismissNotice({}, ctx)) : undefined}
+					>
+						{gui.notice.text}
+					</Banner>
+				) : null}
+				{action.error ? <Banner kind="error">{action.error}</Banner> : null}
+				<PermissionHint canEdit={canEdit} />
 
 				{swarmOnly ? null : (
-					<div className={styles.topBarRow}>
-						<div className={styles.modeGroup}>
-							<button
-								type="button"
-								className={`${styles.modeButton} ${state.mode === "pentest" ? styles.modeButtonActive : ""}`}
-								disabled={!canEdit || action.pending}
-								onClick={() => setMode("pentest")}
-								data-cyber-mode-button="pentest"
-							>
-								渗透模式
-							</button>
-							<button
-								type="button"
-								className={`${styles.modeButton} ${state.mode === "reverse" ? styles.modeButtonActive : ""}`}
-								disabled={!canEdit || action.pending}
-								onClick={() => setMode("reverse")}
-								data-cyber-mode-button="reverse"
-							>
-								逆向模式
-							</button>
-							<button
-								type="button"
-								className={`${styles.modeButton} ${state.mode === "off" ? styles.modeButtonActive : ""}`}
-								disabled={!canEdit || action.pending}
-								onClick={() => setMode("off")}
-								data-cyber-mode-button="off"
-							>
-								退出模式
-							</button>
-						</div>
-						<span className={styles.mutedSmall}>
-							{state.engagementName || "未命名"} · {activeMachineName}
-						</span>
-					</div>
+					<Tabs.Root
+						value={tab}
+						onValueChange={(next) => {
+							if (
+								typeof next === "string" &&
+								(TAB_ITEMS as readonly { id: string }[]).some((t) => t.id === next)
+							)
+								setTab(next as HubTabId);
+						}}
+					>
+						<Tabs.List aria-label="Cyber 功能页签">
+							{stripItems.map((t) => (
+								<Tabs.Tab key={t.id} value={t.id} data-cyber-tab={t.id}>
+									{t.label}
+								</Tabs.Tab>
+							))}
+							{group === "control" ? (
+								<Tabs.Tab value="swarm" data-cyber-tab="swarm" onClick={() => navigate("swarm")}>
+									蜂群协同 →
+								</Tabs.Tab>
+							) : null}
+						</Tabs.List>
+					</Tabs.Root>
 				)}
-				{swarmOnly ? (
-					<div className={styles.topBarRow}>
-						<span className={styles.mutedSmall}>
-							{state.engagementName || "未命名"} · {activeMachineName}
-						</span>
-					</div>
-				) : null}
-			</div>
 
-			{engagePending ? <Banner kind="info">正在创建/绑定工作区目录并配置模式、技能与范围，请稍候…</Banner> : null}
-			{gui.notice.text ? (
-				<Banner
-					kind={gui.notice.kind}
-					onClose={canEdit ? () => void runEdit((edit, ctx) => edit.dismissNotice({}, ctx)) : undefined}
-				>
-					{gui.notice.text}
-				</Banner>
-			) : null}
-			{action.error ? <Banner kind="error">{action.error}</Banner> : null}
-			<PermissionHint canEdit={canEdit} />
-
-			{swarmOnly ? null : (
-				<div className={styles.tabBar} role="tablist" aria-label="Cyber 功能页签">
-					{stripItems.map((t) => (
-						<button
-							key={t.id}
-							type="button"
-							role="tab"
-							aria-selected={tab === t.id}
-							className={`${styles.tabButton} ${tab === t.id ? styles.tabButtonActive : ""}`}
-							onClick={() => setTab(t.id)}
-							data-cyber-tab={t.id}
-						>
-							{t.label}
-						</button>
-					))}
-					{group === "control" ? (
-						<button
-							type="button"
-							role="tab"
-							aria-selected="false"
-							className={styles.tabButton}
-							onClick={() => navigate("swarm")}
-							data-cyber-tab="swarm"
-						>
-							蜂群协同 →
-						</button>
+				<div className={styles.body} data-cyber-active-tab={swarmOnly ? "swarm" : tab}>
+					{!swarmOnly && tab === "overview" ? (
+						<OverviewPanel
+							held={held}
+							workspace={workspace}
+							{...(session ? { session } : {})}
+							onNavigate={navigate}
+						/>
+					) : null}
+					{!swarmOnly && tab === "scope" ? <ScopePanel held={held} /> : null}
+					{!swarmOnly && tab === "targets" ? (
+						<TargetsPanel held={held} workspace={workspace} {...(session ? { session } : {})} />
+					) : null}
+					{!swarmOnly && tab === "ledger" ? <LedgerPanel held={held} /> : null}
+					{!swarmOnly && tab === "mcp" ? <McpPanel held={held} /> : null}
+					{tab === "swarm" || swarmOnly ? (
+						<SwarmPanel
+							held={held}
+							presetRequest={presetRequest}
+							{...(session ? { session: String(session) } : {})}
+							{...(swarmView ? { subTab: swarmView, onSubTabChange: onSwarmViewChange } : {})}
+						/>
 					) : null}
 				</div>
-			)}
-
-			<div role="tabpanel" className={styles.col} data-cyber-active-tab={swarmOnly ? "swarm" : tab}>
-				{!swarmOnly && tab === "overview" ? (
-					<OverviewPanel
-						held={held}
-						workspace={workspace}
-						{...(session ? { session } : {})}
-						onNavigate={navigate}
-					/>
-				) : null}
-				{!swarmOnly && tab === "scope" ? <ScopePanel held={held} /> : null}
-				{!swarmOnly && tab === "targets" ? (
-					<TargetsPanel held={held} workspace={workspace} {...(session ? { session } : {})} />
-				) : null}
-				{!swarmOnly && tab === "ledger" ? <LedgerPanel held={held} /> : null}
-				{!swarmOnly && tab === "mcp" ? <McpPanel held={held} /> : null}
-				{tab === "swarm" || swarmOnly ? (
-					<SwarmPanel
-						held={held}
-						presetRequest={presetRequest}
-						{...(session ? { session: String(session) } : {})}
-						{...(swarmView ? { subTab: swarmView, onSubTabChange: onSwarmViewChange } : {})}
-					/>
-				) : null}
 			</div>
 
 			{!inModal ? (
