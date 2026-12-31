@@ -201,6 +201,8 @@ Pi Roam 侧的蜂群参考 ARTEX 的图结构与推进模型重构，**保留并
 
 ### 经典交互（均保留兼容）
 
+**主页一键创建入口（全点击）**：Pi Roam 提供三种直达入口——① **Home 主页磁贴**（在 Home 应用里 Coding 磁贴旁边的 `Cyber 任务` 像素图标磁贴，点开进入 `Cyber 任务中心`）；② **Switch app / 应用切换菜单** 里的 **Cyber 任务** 应用；③ **Coding 侧栏 `New` 按钮下方** 的 `新建 Cyber 任务` 按钮。`Cyber 任务中心` 页面顶部就是快速创建表单：选渗透/逆向模式、任务名称、执行机器与目录（支持原生目录选择器或手动输入，也可勾选“绑定已有工作区目录”）、初始 `in_scope` 授权范围、样本路径，以及可选的**创建后立即启动多 Agent 蜂群目标与并发数**。点“创建 Cyber 任务”会自动创建新会话工作区、绑定 `CyberSessionKind`、写好目录与 `scope.json`（保存 `in_scope`），填了蜂群目标还会直接启动双图蜂群，完成后自动打开 Cyber 控制台或会话聊天页；下方列出当前账号有权查看的蜂群任务记录并可一键打开。
+
 在 Pi Roam 里仍然可以输入 `/cyber pentest`、`/cyber reverse ./app.apk`、`/cyber off`（输入框 `/` 补全也有提示），或用自然语言驱动 Agent 调用 `cyber_enter`、`cyber_off` 和各模式工具。需要人工审批时，越界命令确认与 `pentest_set_scope` 确认会以 **审批卡片 + Inbox 待办** 出现（中文 `zh-Hans` 与英文 `en` 文案均已内置，无语言回退告警）。LLM 的 `swarm_*` 工具（`swarm_start` / `swarm_status` / `swarm_add_intent` / `swarm_dispatch` / `swarm_directive` / `swarm_control` / `swarm_cancel`）只是服务端引擎 RPC（`CyberEngineRpc`）的薄封装，与 GUI 的 `graph*` 按钮**完全同源**，不存在第二套派发执行器。
 
 ### 架构对照速览

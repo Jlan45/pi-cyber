@@ -1,6 +1,7 @@
 import { Button, IconButton } from "@earendil-works/elanor-react";
 import { defineFacet, type SessionId, Translations, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import {
+	appView,
 	command,
 	inEffectOf,
 	PolicyIcon,
@@ -14,6 +15,8 @@ import {
 	useHeld,
 	useThings,
 } from "@earendil-works/pi-roam/v1/web";
+import { CodingRailSections } from "@earendil-works/pi-roam/v1/web/coding";
+import { homePart } from "@earendil-works/pi-roam/v1/web/home";
 import {
 	type ComposerButtonProps,
 	composerPart,
@@ -24,9 +27,10 @@ import {
 	toolCard,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useMemo, useState } from "react";
-import { CyberBashApproval, CyberScopeApproval, CyberSessionKind, CyberView } from "./contract.ts";
+import { CyberApp, CyberBashApproval, CyberScopeApproval, CyberSessionKind, CyberView } from "./contract.ts";
 import { CyberControlPane } from "./contract.web.ts";
 import { BashApprovalForm, ScopeApprovalForm } from "./lib/web/forms.tsx";
+import { CyberHomeAppView, CyberHomeTile, CyberNewTaskRailButton } from "./lib/web/home-app.tsx";
 import { CyberHubConnected, CyberHubModal, CyberHubView } from "./lib/web/hub.tsx";
 import { SafeBoundary } from "./lib/web/shared-ui.tsx";
 import { messages } from "./messages.ts";
@@ -51,6 +55,22 @@ const CycleModeCommand = {
 export { CyberHubConnected, CyberHubModal } from "./lib/web/hub.tsx";
 
 export default defineFacet((_host, self) => {
+	// Native Pi Roam entries: Home launcher tile, "Cyber tasks" app in Switch app, and Coding rail button below New.
+	appView(self, {
+		id: CyberApp,
+		title: messages.message("homeAppTitle"),
+		icon: PolicyIcon,
+		component: CyberHomeAppView,
+	});
+	homePart(self, { slot: "tile", part: cyberPlugin.id("home-tile"), component: CyberHomeTile });
+	self.contribute(CodingRailSections, [
+		{
+			part: cyberPlugin.id("rail-new-task"),
+			slot: "header",
+			order: 3,
+			component: CyberNewTaskRailButton,
+		},
+	]);
 	thingPage(self, CyberSessionKind, {
 		title: messages.message("kindTitle"),
 		icon: TerminalIcon,

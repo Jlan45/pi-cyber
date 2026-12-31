@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Home quick-create entries on Pi Roam: a native Home launcher tile (`homePart`), a listed "Cyber tasks" app (`appView`) and a "新建 Cyber 任务" button in Coding's rail directly below New (`CodingRailSections`). The Cyber task center page creates a new session workspace and its `CyberSessionKind` from the page, engages workspace/initial `in_scope` scope and optionally starts a dual-graph swarm run immediately, then opens the Cyber console or session; it also lists recent Swarm runs filtered by the caller's own read access.
+
 - Refactored Pi Roam Swarm into a single server-hosted ARTEX-style dual-graph engine (Chord persistent tables for runs, nodes, edges, global canonical assets, run-asset links, anchors, activity traces, todos and findings): one Planner loop + N atomic-claim Worker slot loops per session, per-intent resumable Durable conversations, program-level intent dedup and scope admission on anchor assets, wrap-up settlement for `exhausted` intents, explicit outcomes for positive, negative and interrupted paths, and default `exhaust_frontier` traversal that continues until frontier drains.
 - Unified execution path: GUI `graph*` kind methods, legacy `enqueueOp` swarm ops and LLM `swarm_*` tools all delegate to the same Server `CyberGraphEngine`; retired dual-track subagent vs ownerless-conversation spawning and free-form file blackboard locking for Pi Roam.
 - Full process recording and process-level worker reuse: `afterTool` hook automatically logs all planner/worker tool calls and results with workspace file spillover under `evidence/traces/`, and `cyber_graph_*` tools provide `search_traces` (excluding caller's own intent), `get_trace` and `get_worker_output`.

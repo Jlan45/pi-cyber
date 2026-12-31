@@ -1,6 +1,6 @@
 // Full-page browser E2E: drives the real Cyber GUI in Chromium via openPage clicks/types (no slash commands).
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, it } from "node:test";
@@ -113,6 +113,12 @@ it("drives Cyber GUI end-to-end in Chromium: welcome engage, scope save/check, c
 		browser,
 		`!!document.querySelector("[data-cyber-open-hub]") || !!document.querySelector("[data-cyber-composer-hub]")`,
 		"hub entry button",
+	);
+	await waitUntil(
+		browser,
+		`!!document.querySelector('[data-cyber="rail-new-cyber-btn"]')`,
+		"Coding rail New Cyber task button",
+		20_000,
 	);
 
 	// 1. Open hub modal from header icon button.
@@ -316,6 +322,69 @@ rl.on("line", (line) => {
 		`(document.querySelector('[data-cyber="graph-export-preview"]')?.value || "").includes(${JSON.stringify(manualSummary)})`,
 		"exported markdown preview contains the recorded intent",
 		30_000,
+	);
+
+	// 7. Home launcher has a native Cyber tile -> opens Cyber task center -> click-only create new Cyber task.
+	await page.open("/?app=pi.home.app");
+	await waitUntil(
+		browser,
+		`!!document.querySelector('[data-app-tile="jlan45.cyber.home-tile"]')`,
+		"Cyber tile on Pi Roam Home launcher",
+		30_000,
+	);
+	await browser.click('[data-app-tile="jlan45.cyber.home-tile"]');
+	await waitUntil(
+		browser,
+		`!!document.querySelector('[data-cyber="home-cyber-app"]')`,
+		"Cyber home app view opened from Home tile",
+		30_000,
+	);
+	await browser.screenshot(join(tempRoot, "04-home-cyber-app.png"));
+
+	const homeParent = join(tempRoot, "home-entry-parent");
+	mkdirSync(homeParent, { recursive: true });
+	await typeIntoField(browser, '[data-cyber="home-task-name"]', "home-entry-e2e");
+	await typeIntoField(browser, '[data-cyber="home-task-folder"]', homeParent);
+	await typeIntoField(browser, '[data-cyber="home-task-scope"]', "*.homecyber.example, api.homecyber.example");
+	await waitUntil(
+		browser,
+		`(() => { const b = document.querySelector('[data-cyber="home-task-submit"]'); return b && !b.disabled; })()`,
+		"home create submit enabled",
+		15_000,
+	);
+	await browser.click('[data-cyber="home-task-submit"]');
+	await waitUntil(
+		browser,
+		`!!document.querySelector('[data-cyber-tab="scope"]') && !document.querySelector('[data-cyber="home-cyber-app"]')`,
+		"landed on newly created Cyber task console",
+		60_000,
+	);
+	await browser.screenshot(join(tempRoot, "05-home-created-cyber-task.png"));
+
+	// Verify scope.json on disk under the chosen parent directory contains the initial in_scope from the Home form.
+	let foundScopeContent = "";
+	const findScopeFile = (dir: string, depth: number): string | null => {
+		if (depth > 5) return null;
+		for (const ent of readdirSync(dir, { withFileTypes: true })) {
+			const full = join(dir, ent.name);
+			if (ent.isFile() && ent.name === "scope.json") return full;
+			if (ent.isDirectory()) {
+				const sub = findScopeFile(full, depth + 1);
+				if (sub) return sub;
+			}
+		}
+		return null;
+	};
+	const scopePath = findScopeFile(homeParent, 0);
+	assert.ok(scopePath, `scope.json created under ${homeParent}`);
+	for (let i = 0; i < 20; i++) {
+		foundScopeContent = readFileSync(scopePath, "utf8");
+		if (foundScopeContent.includes("homecyber.example")) break;
+		await new Promise((r) => setTimeout(r, 250));
+	}
+	assert.ok(
+		foundScopeContent.includes("homecyber.example"),
+		`initial scope saved to scope.json: ${foundScopeContent.slice(0, 400)}`,
 	);
 
 	const details = await browser.evaluate<string[]>("window.__chordErrors || []");

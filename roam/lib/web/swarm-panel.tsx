@@ -283,10 +283,6 @@ export function SwarmPanel(props: {
 	};
 
 	const startRun = async () => {
-		if (!session) {
-			setLocalError("缺少 session 上下文，无法启动新任务。");
-			return;
-		}
 		if (!goal.trim()) {
 			setLocalError("请先填写任务目标（goal）。");
 			return;
@@ -298,7 +294,7 @@ export function SwarmPanel(props: {
 			.slice(0, 30)
 			.map((summary) => ({ summary }));
 		const args = {
-			session,
+			...(session ? { session } : {}),
 			goal: goal.trim(),
 			mode,
 			stopMode,
@@ -556,9 +552,7 @@ export function SwarmPanel(props: {
 				trace；图谱存数据库，重启不丢。
 			</Banner>
 			<PermissionHint canEdit={canEdit} />
-			{!session ? (
-				<Banner kind="info">当前缺少 session 上下文：可查询最近全部任务与快照，启动新任务按钮已禁用。</Banner>
-			) : null}
+			{!session ? <Banner kind="info">启动时将自动使用当前 Cyber 工作区所属会话作为执行会话。</Banner> : null}
 			{localError || action.error || queryAction.error || pollAction.error ? (
 				<Banner kind="error" onClose={() => setLocalError(null)}>
 					{localError ?? action.error ?? queryAction.error ?? pollAction.error}
@@ -725,7 +719,7 @@ export function SwarmPanel(props: {
 					<Button
 						density="compact"
 						hierarchy="primary"
-						disabled={!canEdit || !session || !goal.trim() || action.pending}
+						disabled={!canEdit || !goal.trim() || action.pending}
 						pending={action.pending}
 						data-cyber="graph-start-btn"
 						onClick={() => void startRun()}

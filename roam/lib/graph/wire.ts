@@ -8,7 +8,7 @@ const out = unknown();
 export const graphWireMethods = {
 	graphStartRun: method(
 		obj({
-			session: str({ max: 200 }),
+			session: opt(str({ max: 200 })),
 			goal: str({ max: 20_000 }),
 			goals: opt(arr(str({ max: 4000 }), { max: 20 })),
 			mode: opt(oneOf("pentest", "reverse")),

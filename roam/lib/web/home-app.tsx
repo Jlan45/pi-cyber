@@ -1,0 +1,691 @@
+// Pi Roam Home tile, Cyber app page ("Cyber 任务中心") and Coding rail "New Cyber task" header entry.
+// Click/form driven: creates a fresh session workspace, makes its CyberSessionKind thing, engages the workspace
+// (and optional initial scope and dual-graph swarm run), then opens the Cyber console or session.
+
+import { Button, Stack } from "@earendil-works/elanor-react";
+import {
+	type FolderPath,
+	PI_WORKSPACE,
+	type SessionId,
+	type ThingId,
+	type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
+import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
+import type { Location } from "@earendil-works/pi-roam/v1/harness";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import {
+	type AppProps,
+	CodeIcon,
+	homePath,
+	navigate,
+	PolicyIcon,
+	TerminalIcon,
+	useAction,
+	useComponent,
+	useHeld,
+	useLinks,
+	useMakeIn,
+	useMessages,
+	useWorkspace,
+} from "@earendil-works/pi-roam/v1/web";
+import type { HomeTileProps, PixelGlyph } from "@earendil-works/pi-roam/v1/web/home";
+import { LocationPicker } from "@earendil-works/pi-roam/v1/web/sessions";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CyberApp, type CyberMode, CyberSessionKind, CyberView, type GuiEngageInput } from "../../contract.ts";
+import { messages } from "../../messages.ts";
+import type { HomeTaskItem } from "../graph/home-api.ts";
+import { CyberHomeTasks } from "../graph/home-api.ts";
+import styles from "./cyber-gui.module.css";
+import {
+	Banner,
+	type CyberHubHeld,
+	type MachineOption,
+	SafeBoundary,
+	useHubActions,
+	useMachineList,
+} from "./shared-ui.tsx";
+
+const NO_READ = [] as const;
+
+/** 5x5 pixel shield glyph in the brand palette (cyan/blue body, yellow keyline, coral cross). */
+export const CYBER_HOME_GLYPH: PixelGlyph = {
+	columns: 5,
+	cells: [
+		[0, 0, "cyan"],
+		[0, 1, "cyan"],
+		[0, 2, "cyan"],
+		[0, 3, "cyan"],
+		[0, 4, "cyan"],
+		[1, 0, "blue"],
+		[1, 1, "yellow"],
+		[1, 2, "yellow"],
+		[1, 3, "yellow"],
+		[1, 4, "blue"],
+		[2, 0, "blue"],
+		[2, 1, "cyan"],
+		[2, 2, "coral"],
+		[2, 3, "cyan"],
+		[2, 4, "blue"],
+		[3, 0, "blue"],
+		[3, 1, "blue"],
+		[3, 2, "coral"],
+		[3, 3, "blue"],
+		[3, 4, "blue"],
+		[4, 1, "cyan"],
+		[4, 2, "blue"],
+		[4, 3, "cyan"],
+	],
+};
+
+/** Home launcher tile: draws nothing itself and reports `{ title, glyph, path }` to Home. */
+export function CyberHomeTile({ onTile }: HomeTileProps) {
+	const { t } = useMessages(messages);
+	const title = t("homeTileTitle");
+	useLayoutEffect(() => {
+		onTile({ title, glyph: CYBER_HOME_GLYPH, path: homePath([], CyberApp) });
+	}, [onTile, title]);
+	return null;
+}
+
+/** Coding rail header button directly below New. */
+export function CyberNewTaskRailButton() {
+	return (
+		<div style={{ padding: "4px 8px" }} data-cyber="rail-new-cyber-wrap">
+			<Button
+				density="compact"
+				hierarchy="tertiary"
+				iconStart={<PolicyIcon />}
+				onClick={() => navigate(homePath([], CyberApp))}
+				data-cyber="rail-new-cyber-btn"
+			>
+				新建 Cyber 任务
+			</Button>
+		</div>
+	);
+}
+
+function parseCommaList(raw: string): string[] {
+	return [
+		...new Set(
+			raw
+				.split(/[,，、\s]+/)
+				.map((s) => s.trim())
+				.filter(Boolean),
+		),
+	];
+}
+
+interface PendingTaskInit {
+	workspace: WorkspaceId;
+	thing: ThingId;
+	mode: CyberMode;
+	engageArgs: GuiEngageInput;
+	inScope: string[];
+	swarmGoal: string;
+	swarmWorkers: number;
+	afterOpen: "cyber" | "session";
+}
+
+function FinalizeBody({
+	held,
+	init,
+	onDone,
+	onFailed,
+}: {
+	readonly held: CyberHubHeld;
+	readonly init: PendingTaskInit;
+	readonly onDone: () => void;
+	readonly onFailed: (msg: string) => void;
+}) {
+	const { runEdit } = useHubActions(held);
+	const startedRef = useRef(false);
+	const [step, setStep] = useState("正在创建安全测试工作区目录与 scope.json…");
+
+	useEffect(() => {
+		if (startedRef.current) return;
+		startedRef.current = true;
+		void (async () => {
+			const res = await runEdit(async (m, ctx) => {
+				await m.engageGui(init.engageArgs, ctx);
+				if (init.inScope.length > 0) {
+					await m.saveScopeGui({ inScope: init.inScope }, ctx);
+				}
+				if (init.swarmGoal.trim()) {
+					await m.graphStartRun(
+						{
+							session: String(init.workspace),
+							goal: init.swarmGoal.trim(),
+							mode: init.mode === "reverse" ? "reverse" : "pentest",
+							stopMode: "exhaust_frontier",
+							maxWorkers: init.swarmWorkers,
+						},
+						ctx,
+					);
+				}
+				return true;
+			});
+			if (!res || res.kind !== "done") {
+				const msg =
+					res && res.kind === "failed"
+						? res.error
+						: res && res.kind === "busy"
+							? "另一个初始化操作正在进行，请稍候重试。"
+							: "初始化未完成（当前账号可能没有 Edit 权限）。";
+				onFailed(msg);
+				return;
+			}
+			setStep("初始化完成，正在打开…");
+			onDone();
+		})();
+	}, [init, onDone, onFailed, runEdit]);
+
+	return <Banner data-cyber="home-task-finalizing">{step}</Banner>;
+}
+
+function FinalizeCreatedTask({
+	init,
+	onDone,
+	onFailed,
+}: {
+	readonly init: PendingTaskInit;
+	readonly onDone: () => void;
+	readonly onFailed: (msg: string) => void;
+}) {
+	const hold = useHeld(CyberSessionKind.contract, { workspace: init.workspace, thing: init.thing }, NO_READ);
+	if (hold.kind === "loading") return <Banner>正在绑定新会话的 Cyber 会话状态…</Banner>;
+	if (hold.kind !== "ready") {
+		return (
+			<Banner kind="error">
+				无法读取新建的 Cyber 会话（{hold.kind === "failed" ? hold.error : "权限或加载状态异常"}）。
+			</Banner>
+		);
+	}
+	return <FinalizeBody held={hold.held as unknown as CyberHubHeld} init={init} onDone={onDone} onFailed={onFailed} />;
+}
+
+/** Full-page Cyber app: quick-create form at the top and recent visible Swarm tasks below. */
+export function CyberHomeAppView(_props: AppProps) {
+	const [mode, setMode] = useState<"pentest" | "reverse">("pentest");
+	const [name, setName] = useState("pentest-engagement");
+	const nameEdited = useRef(false);
+	const [machineId, setMachineId] = useState("");
+	const [folder, setFolder] = useState("");
+	const [bindExisting, setBindExisting] = useState(false);
+	const [inScopeText, setInScopeText] = useState("");
+	const [targetPath, setTargetPath] = useState("");
+	const [swarmGoal, setSwarmGoal] = useState("");
+	const [swarmWorkers, setSwarmWorkers] = useState("3");
+	const [afterOpen, setAfterOpen] = useState<"cyber" | "session">("cyber");
+	const [localError, setLocalError] = useState<string | null>(null);
+	const [pending, setPending] = useState<PendingTaskInit | null>(null);
+	const [recentTasks, setRecentTasks] = useState<HomeTaskItem[]>([]);
+	const tasksInFlightRef = useRef(false);
+
+	const Picker = useComponent(LocationPicker);
+	const makeIn = useMakeIn();
+	const links = useLinks();
+	const createAction = useAction();
+	const tasksAction = useAction();
+	const { machines, defaultId } = useMachineList(PI_WORKSPACE);
+	const piHold = useWorkspace(PI_WORKSPACE, NO_READ);
+	const tasksHold = useHeld(CyberHomeTasks, {}, NO_READ);
+
+	useEffect(() => {
+		if (!machineId && defaultId) setMachineId(defaultId);
+	}, [machineId, defaultId]);
+
+	const refreshTasks = useCallback(async () => {
+		if (tasksHold.kind !== "ready" || tasksInFlightRef.current) return;
+		tasksInFlightRef.current = true;
+		try {
+			const ref = tasksHold.held as unknown as {
+				list: (
+					args: { limit: number },
+					ctx: Parameters<Parameters<typeof tasksAction.run>[0]>[0],
+				) => Promise<unknown>;
+			};
+			const res = await tasksAction.run(async (ctx) => (await ref.list({ limit: 30 }, ctx)) as HomeTaskItem[]);
+			if (res.kind === "done" && Array.isArray(res.value)) setRecentTasks(res.value);
+		} finally {
+			tasksInFlightRef.current = false;
+		}
+	}, [tasksHold, tasksAction]);
+
+	useEffect(() => {
+		void refreshTasks();
+		const timer = setInterval(() => void refreshTasks(), 6000);
+		return () => clearInterval(timer);
+	}, [refreshTasks]);
+
+	const machineOptions: readonly MachineOption[] = machines;
+	const pickerValue: Location | null =
+		machineId && folder.trim() ? { machine: machineId as MachineId, folder: folder.trim() as FolderPath } : null;
+
+	const pickMode = (next: "pentest" | "reverse") => {
+		setMode(next);
+		if (!nameEdited.current) setName(next === "pentest" ? "pentest-engagement" : "reverse-engagement");
+	};
+
+	const parentMake =
+		piHold.kind === "ready"
+			? ((piHold.held as unknown as { can?: { make?: { makeWorkspace?: unknown } } }).can?.make as
+					| { makeWorkspace: (args: unknown, ctx: unknown) => Promise<{ workspace: WorkspaceId }> }
+					| undefined)
+			: undefined;
+
+	const submitCreate = async () => {
+		setLocalError(null);
+		if (!machineId) {
+			setLocalError("请等待机器列表加载完成或选择一个执行机器。");
+			return;
+		}
+		if (!parentMake?.makeWorkspace) {
+			setLocalError("当前账号没有在此创建会话工作区的权限（需要 Editor）。");
+			return;
+		}
+		const chosenName = name.trim() || (mode === "pentest" ? "pentest-engagement" : "reverse-engagement");
+		const cleanFolder = folder.trim();
+		if (bindExisting && !cleanFolder) {
+			setLocalError("绑定已有目录模式需要填写要绑定的现有目录路径。");
+			return;
+		}
+		const engageArgs: GuiEngageInput = {
+			mode,
+			machine: machineId,
+			name: chosenName,
+			...(bindExisting && cleanFolder
+				? { workspaceDir: cleanFolder }
+				: cleanFolder
+					? { workspaceRoot: cleanFolder }
+					: {}),
+			...(targetPath.trim() ? { targetPath: targetPath.trim() } : {}),
+		};
+		const res = await createAction.run(async (ctx) => {
+			const madeWs = await parentMake.makeWorkspace(
+				{
+					kind: SessionWorkspace.name,
+					name: chosenName,
+					input: {
+						model: null,
+						...(cleanFolder && !bindExisting
+							? { location: { kind: "folder", location: { machine: machineId, folder: cleanFolder } } }
+							: {}),
+					},
+				},
+				ctx,
+			);
+			const sessionWs = madeWs.workspace;
+			const made = await makeIn(sessionWs, CyberSessionKind, { name: chosenName, input: { mode } }, ctx);
+			return { sessionWs, thing: made.thing };
+		});
+		if (res.kind !== "done") {
+			setLocalError(res.kind === "failed" ? res.error : "创建请求未发出（另一个操作正在执行）。");
+			return;
+		}
+		setPending({
+			workspace: res.value.sessionWs,
+			thing: res.value.thing,
+			mode,
+			engageArgs,
+			inScope: parseCommaList(inScopeText),
+			swarmGoal,
+			swarmWorkers: Math.max(1, Math.min(16, Number(swarmWorkers) || 3)),
+			afterOpen,
+		});
+	};
+
+	const handleInitDone = useCallback(() => {
+		if (!pending) return;
+		if (pending.afterOpen === "cyber" && pending.thing) {
+			links.open(
+				{ kind: "thing", workspace: pending.workspace, thing: pending.thing },
+				{ kind: "view", view: CyberView },
+			);
+		} else {
+			links.open({ kind: "workspace", workspace: pending.workspace as SessionId });
+		}
+	}, [links, pending]);
+
+	const handleInitFailed = useCallback((msg: string) => {
+		setLocalError(`工作区已创建，但初始化未完成：${msg}。可直接点下方“打开该任务”手动完成配置。`);
+	}, []);
+
+	const openItem = (item: HomeTaskItem) => {
+		const ws = item.session as WorkspaceId;
+		if (item.thing) {
+			links.open({ kind: "thing", workspace: ws, thing: item.thing as ThingId }, { kind: "view", view: CyberView });
+		} else {
+			links.open({ kind: "workspace", workspace: ws as SessionId });
+		}
+	};
+
+	const statusLabel = (st: string): string => {
+		switch (st) {
+			case "running":
+				return "运行中";
+			case "paused":
+				return "已暂停";
+			case "done":
+				return "已完成";
+			case "stopped":
+				return "已终止";
+			case "failed":
+			case "timeout":
+				return "失败/超时";
+			default:
+				return st;
+		}
+	};
+
+	return (
+		<div
+			className={styles.root}
+			style={{ maxWidth: 960, margin: "0 auto", padding: 20, overflowY: "auto", height: "100%" }}
+			data-cyber="home-cyber-app"
+		>
+			<div className={styles.card} style={{ marginBottom: 16 }}>
+				<div className={styles.row} style={{ justifyContent: "space-between" }}>
+					<div className={styles.row}>
+						<PolicyIcon />
+						<div>
+							<h2 className={styles.welcomeTitle} style={{ margin: 0 }}>
+								Cyber 任务中心
+							</h2>
+							<p className={styles.subtle} style={{ margin: 0 }}>
+								一键创建独立的会话与安全工作区：授权范围、台账、逆向 MCP 与多 Agent 双图蜂群都绑定到新会话。
+							</p>
+						</div>
+					</div>
+					<span className={styles.chip}>无需斜杠命令 · 全点击完成</span>
+				</div>
+			</div>
+
+			<div className={styles.card} style={{ marginBottom: 16 }} data-cyber="home-quick-create">
+				<Stack gap="medium" align="stretch">
+					<div className={styles.welcomeModes}>
+						<button
+							type="button"
+							className={`${styles.modeCard} ${mode === "pentest" ? "" : ""}`}
+							aria-pressed={mode === "pentest"}
+							style={mode === "pentest" ? { borderColor: "#2563eb" } : undefined}
+							onClick={() => pickMode("pentest")}
+							data-cyber="home-mode-pentest"
+						>
+							<span className={styles.modeCardIcon}>
+								<TerminalIcon />
+							</span>
+							<span className={styles.cardTitle}>渗透测试 Pentest</span>
+							<span className={styles.subtle}>Scope 护栏、证据台账、漏洞核验与双图蜂群遍历。</span>
+						</button>
+						<button
+							type="button"
+							className={`${styles.modeCard} ${mode === "reverse" ? styles.modeCardReverse : ""}`}
+							aria-pressed={mode === "reverse"}
+							style={mode === "reverse" ? { borderColor: "#7c3aed" } : undefined}
+							onClick={() => pickMode("reverse")}
+							data-cyber="home-mode-reverse"
+						>
+							<span className={styles.modeCardIcon}>
+								<CodeIcon />
+							</span>
+							<span className={styles.cardTitle}>逆向工程 Reverse</span>
+							<span className={styles.subtle}>Ghidra / IDA / jadx MCP 复用与多视角逆向蜂群。</span>
+						</button>
+					</div>
+
+					<label className={styles.label}>
+						<span>任务名称</span>
+						<input
+							className={styles.input}
+							value={name}
+							placeholder="例如 target-login-audit"
+							onChange={(e) => {
+								nameEdited.current = true;
+								setName(e.target.value);
+							}}
+							data-cyber="home-task-name"
+						/>
+					</label>
+
+					<div className={styles.label}>
+						<span>执行机器与工作区目录</span>
+						<SafeBoundary fallback={<span className={styles.fieldHint}>可直接输入下方机器与目录</span>}>
+							{Picker ? (
+								<div style={{ position: "relative", width: "fit-content", maxWidth: "100%", padding: 4 }}>
+									<Picker
+										workspace={PI_WORKSPACE}
+										takes="folder"
+										value={pickerValue}
+										onChange={(loc: Location) => {
+											setMachineId(String(loc.machine));
+											setFolder(loc.folder);
+										}}
+										look="row"
+									/>
+								</div>
+							) : null}
+						</SafeBoundary>
+						<div className={styles.row} style={{ marginTop: 4 }}>
+							<select
+								className={styles.select}
+								style={{ width: 200 }}
+								aria-label="执行机器"
+								value={machineId}
+								onChange={(e) => setMachineId(e.target.value)}
+								data-cyber="home-task-machine"
+							>
+								{machineId && !machineOptions.some((m) => m.id === machineId) ? (
+									<option value={machineId}>当前机器 ({machineId.slice(0, 8)})</option>
+								) : null}
+								{machineOptions.map((m) => (
+									<option key={m.id} value={m.id}>
+										{m.name}
+									</option>
+								))}
+							</select>
+							<input
+								className={styles.input}
+								style={{ flex: 1, minWidth: 200 }}
+								placeholder={
+									bindExisting ? "现有工作区目录绝对路径（必填）" : "工作区父目录（留空由服务端默认目录创建）"
+								}
+								aria-label="工作区目录"
+								value={folder}
+								onChange={(e) => setFolder(e.target.value)}
+								data-cyber="home-task-folder"
+							/>
+						</div>
+						<label className={styles.row} style={{ marginTop: 6, cursor: "pointer" }}>
+							<input
+								type="checkbox"
+								checked={bindExisting}
+								onChange={(e) => setBindExisting(e.target.checked)}
+								data-cyber="home-task-bind-existing"
+							/>
+							<span className={styles.fieldHint}>
+								绑定已有工作区目录（不新建子目录，直接复用其中的 scope/台账）
+							</span>
+						</label>
+					</div>
+
+					<label className={styles.label}>
+						<span>初始授权范围 in_scope（可选，逗号或空格分隔域名/IP/CIDR）</span>
+						<input
+							className={styles.input}
+							value={inScopeText}
+							placeholder="例如 *.example.com, 10.0.0.0/24"
+							onChange={(e) => setInScopeText(e.target.value)}
+							data-cyber="home-task-scope"
+						/>
+					</label>
+
+					{mode === "reverse" ? (
+						<label className={styles.label}>
+							<span>初始样本路径（可选，绝对路径或相对路径）</span>
+							<input
+								className={styles.input}
+								value={targetPath}
+								placeholder="例如 /path/to/app.apk"
+								onChange={(e) => setTargetPath(e.target.value)}
+								data-cyber="home-task-target"
+							/>
+						</label>
+					) : null}
+
+					<div className={styles.label}>
+						<span>创建后立即启动多 Agent 蜂群目标（可选——填写后建完即自动跑双图蜂群）</span>
+						<textarea
+							className={styles.textarea}
+							rows={2}
+							value={swarmGoal}
+							placeholder="留空则只创建工作区与范围；填写后自动启动 Planner + Worker 蜂群遍历所有路径"
+							onChange={(e) => setSwarmGoal(e.target.value)}
+							data-cyber="home-task-swarm-goal"
+						/>
+						<div className={styles.row} style={{ marginTop: 4 }}>
+							<span className={styles.fieldHint}>蜂群并发 worker 数</span>
+							<input
+								className={styles.input}
+								type="number"
+								min={1}
+								max={16}
+								style={{ width: 80 }}
+								value={swarmWorkers}
+								onChange={(e) => setSwarmWorkers(e.target.value)}
+								data-cyber="home-task-workers"
+							/>
+						</div>
+					</div>
+
+					<div className={styles.label}>
+						<span>创建完成后打开</span>
+						<select
+							className={styles.select}
+							value={afterOpen}
+							onChange={(e) => setAfterOpen(e.target.value as "cyber" | "session")}
+							data-cyber="home-task-after-open"
+						>
+							<option value="cyber">Cyber 控制台（全屏图控制台 / 台账 / 范围 / MCP）</option>
+							<option value="session">会话聊天页（Coding 会话 + Cyber 侧栏）</option>
+						</select>
+					</div>
+
+					{localError ? (
+						<Banner kind="error" data-cyber="home-task-error">
+							{localError}
+						</Banner>
+					) : null}
+
+					{pending ? (
+						<div className={styles.card}>
+							<FinalizeCreatedTask
+								key={pending.thing}
+								init={pending}
+								onDone={handleInitDone}
+								onFailed={handleInitFailed}
+							/>
+							<div className={styles.row} style={{ marginTop: 8 }}>
+								<Button
+									density="compact"
+									hierarchy="secondary"
+									onClick={() => {
+										links.open({ kind: "workspace", workspace: pending.workspace });
+									}}
+									data-cyber="home-task-manual-open-session"
+								>
+									打开会话聊天
+								</Button>
+								<Button
+									density="compact"
+									hierarchy="tertiary"
+									onClick={() => {
+										links.open(
+											{ kind: "thing", workspace: pending.workspace, thing: pending.thing },
+											{ kind: "view", view: CyberView },
+										);
+									}}
+									data-cyber="home-task-manual-open-cyber"
+								>
+									打开 Cyber 控制台
+								</Button>
+								<Button
+									density="compact"
+									hierarchy="tertiary"
+									onClick={() => {
+										setPending(null);
+										void refreshTasks();
+									}}
+								>
+									关闭进度提示
+								</Button>
+							</div>
+						</div>
+					) : null}
+
+					<div className={styles.row}>
+						<Button
+							hierarchy="primary"
+							disabled={createAction.pending || Boolean(pending)}
+							pending={createAction.pending || Boolean(pending)}
+							onClick={() => void submitCreate()}
+							data-cyber="home-task-submit"
+						>
+							{swarmGoal.trim() ? "创建 Cyber 任务并启动蜂群" : "创建 Cyber 任务"}
+						</Button>
+					</div>
+				</Stack>
+			</div>
+
+			<div className={styles.card}>
+				<div className={styles.row} style={{ justifyContent: "space-between" }}>
+					<strong>我可见的蜂群任务记录</strong>
+					<Button
+						density="compact"
+						hierarchy="tertiary"
+						onClick={() => void refreshTasks()}
+						data-cyber="home-tasks-refresh"
+					>
+						刷新
+					</Button>
+				</div>
+				{recentTasks.length === 0 ? (
+					<p className={styles.subtle}>
+						暂无蜂群任务记录。通过上方表单勾选“立即启动蜂群”或直接创建后进入控制台启动。
+					</p>
+				) : (
+					<div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+						{recentTasks.map((item) => (
+							<div
+								key={item.runId}
+								className={styles.row}
+								style={{
+									justifyContent: "space-between",
+									borderBottom: "1px solid rgba(128,128,128,0.15)",
+									padding: "6px 0",
+								}}
+								data-cyber="home-task-row"
+								data-run-id={item.runId}
+							>
+								<div style={{ minWidth: 0, flex: 1 }}>
+									<div style={{ fontWeight: 500 }}>{item.goal}</div>
+									<div className={styles.fieldHint}>
+										{item.mode === "reverse" ? "逆向" : "渗透"} · {statusLabel(item.status)} ·{" "}
+										{new Date(item.updatedAt).toLocaleString()}
+									</div>
+								</div>
+								<Button
+									density="compact"
+									hierarchy="secondary"
+									onClick={() => openItem(item)}
+									data-cyber="home-task-open"
+								>
+									打开
+								</Button>
+							</div>
+						))}
+					</div>
+				)}
+			</div>
+		</div>
+	);
+}

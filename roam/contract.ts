@@ -486,6 +486,7 @@ export type CyberSessionThingId = IdOf<typeof CyberSessionKind>;
 export const CyberSessionThingIdSchema = str<CyberSessionThingId>();
 
 export const CyberView = cyberPlugin.view("session");
+export const CyberApp = cyberPlugin.app("app");
 
 export const CyberBashApproval = cyberPlugin.request("bash-approval", {
 	version: 1,

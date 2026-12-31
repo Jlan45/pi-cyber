@@ -24,6 +24,8 @@ export const messages = cyberPlugin.messages({
 		enterPentest: "Enter pentest mode",
 		enterReverse: "Enter reverse mode",
 		saveScope: "Save scope",
+		homeAppTitle: "Cyber tasks",
+		homeTileTitle: "Cyber",
 	},
 	"zh-Hans": {
 		kindTitle: "Cyber 会话",
@@ -46,5 +48,7 @@ export const messages = cyberPlugin.messages({
 		enterPentest: "进入渗透模式",
 		enterReverse: "进入逆向模式",
 		saveScope: "保存范围",
+		homeAppTitle: "Cyber 任务",
+		homeTileTitle: "Cyber 任务",
 	},
 });

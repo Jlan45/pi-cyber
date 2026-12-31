@@ -20,6 +20,7 @@ import {
 import { checkScope } from "./lib/core/scope-core.ts";
 import { writeJsonEnv, writeTextEnv } from "./lib/env-fs.ts";
 import { CyberEngineControl, serveCyberGraphRemotesOnServer } from "./lib/graph/engine-host.ts";
+import { serveCyberHomeTasksOnServer } from "./lib/graph/home-api.ts";
 import { serveGraphStore } from "./lib/graph/store.ts";
 import { readScopeEnv, stateToScope } from "./lib/scope-io.ts";
 import { createMachineKeepGetter, type MachineKeepGetter, machineEnvForGui } from "./lib/server-machine.ts";
@@ -61,6 +62,7 @@ const cloneLedger = (value: typeof DEFAULT_LEDGER_VIEW) =>
 export default defineFacet((host, self) => {
 	serveGraphStore(host);
 	serveCyberGraphRemotesOnServer(host);
+	serveCyberHomeTasksOnServer(host);
 	serveRequestTypes(self, [CyberBashApproval, CyberScopeApproval]);
 
 	let getKeep: MachineKeepGetter | undefined;
