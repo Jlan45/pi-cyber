@@ -51,10 +51,25 @@ type GuiData = Static<typeof CyberGuiSchema>;
 type EnterArgs = Static<typeof CyberEnterInput>;
 type ScopeArgs = Static<typeof CyberScopeChange>;
 
+// NOTE: CyberStateSchema fingerprint is persisted per thing. Any change to CyberStateSchema (even widening a
+// oneOf enum) MUST bump StateValue.version and extend migrate, or Chord refuses stored v1 docs at load.
 const StateValue = cyberPlugin.thingValue(CyberSessionKind, "cyber-state", {
-	version: 1,
+	version: 2,
 	schema: CyberStateSchema,
 	empty: DEFAULT_CYBER_STATE,
+	migrate: (old, _from) => {
+		const rec = old !== null && typeof old === "object" ? (old as Record<string, unknown>) : {};
+		const merged = { ...DEFAULT_CYBER_STATE, ...rec } as StateData;
+		if (
+			merged.enforcement !== "off" &&
+			merged.enforcement !== "confirm" &&
+			merged.enforcement !== "block" &&
+			merged.enforcement !== "prompt-only"
+		) {
+			merged.enforcement = "off";
+		}
+		return merged;
+	},
 });
 
 const GuiValue = cyberPlugin.thingValue(CyberSessionKind, "gui-state", {
