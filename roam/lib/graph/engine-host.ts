@@ -34,7 +34,7 @@ import { CyberGraphEngine } from "./engine.ts";
 import { formatRunMarkdown } from "./export.ts";
 import type { AssetSeedInput } from "./rules.ts";
 import { graphBackendFromStore } from "./store-adapter.ts";
-import type { RunRow, RunStatus, TodoStatus } from "./types.ts";
+import type { GraphMode, RunRow, RunStatus, TodoStatus } from "./types.ts";
 
 export function clean<T extends Record<string, unknown>>(value: T): T {
 	return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as T;
@@ -81,6 +81,8 @@ function workerExecRefShape() {
 		runTurn: (args: Record<string, unknown>, c: Context) => Promise<unknown>;
 		steer: (args: Record<string, unknown>, c: Context) => Promise<unknown>;
 		stopConversation: (args: Record<string, unknown>, c: Context) => Promise<unknown>;
+		archiveRun: (args: Record<string, unknown>, c: Context) => Promise<unknown>;
+		archiveIntent: (args: Record<string, unknown>, c: Context) => Promise<unknown>;
 	};
 }
 
@@ -105,6 +107,16 @@ function makeSessionExecutor(getRef: (session: string) => Promise<EngineRefType>
 			const ref = await getRef(input.session);
 			const { session: _s, ...rest } = input;
 			await ref.stopConversation(clean(rest), callCtx);
+		},
+		archiveRun: async (input) => {
+			const ref = await getRef(input.session);
+			const { session: _s, ...rest } = input;
+			await ref.archiveRun(clean(rest), callCtx);
+		},
+		archiveIntent: async (input) => {
+			const ref = await getRef(input.session);
+			const { session: _s, ...rest } = input;
+			await ref.archiveIntent(clean(rest), callCtx);
 		},
 	};
 }
@@ -713,10 +725,15 @@ export function serveCyberGraphRemotesOnServer(host: FacetHost<PiRoamPrincipal>)
 								...(s.assetIds ? { assetIds: (s.assetIds as string[]).map(String) } : {}),
 							}))
 						: undefined;
+					const requestedMode = raw.mode;
+					// pentest/reverse keep their meaning; anything else (including the neutral "review" or an absent mode) is a
+					// general exploration/verification run: no scope guard, no Cyber role prompt.
+					const mode: GraphMode =
+						requestedMode === "pentest" || requestedMode === "reverse" ? requestedMode : "review";
 					const input: Partial<CreateRunInput> = {
 						session: sessionStr,
 						goal,
-						mode: raw.mode === "reverse" ? "reverse" : "pentest",
+						mode,
 						...(raw.thing !== undefined ? { thing: String(raw.thing) } : {}),
 						scope: freshScope ?? (raw.scope as CyberScope) ?? defaultScope(),
 						workspaceDir: freshWorkspaceDir !== undefined ? freshWorkspaceDir : String(raw.workspaceDir ?? ""),

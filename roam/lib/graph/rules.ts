@@ -8,6 +8,7 @@ import type {
 	CoverageSummary,
 	EdgeRow,
 	FindingRow,
+	GraphMode,
 	IntentNote,
 	IntentOutcome,
 	NodeRow,
@@ -419,8 +420,20 @@ export function parseGraphRoleMarker(
 		: { role: "planner", runId: m[2]! };
 }
 
-export function formatScopeForPrompt(scope: CyberScope | undefined): string {
-	if (!scope) return "（未设置 scope）";
+export function formatScopeForPrompt(scope: CyberScope | undefined, mode: GraphMode = "pentest"): string {
+	if (!scope)
+		return mode === "review"
+			? "（通用任务：没有授权范围限制，也没有 scope 护栏；只做目标里要求的事）"
+			: "（未设置 scope）";
+	if (mode === "review") {
+		return [
+			`- 本轮范围（参考）: ${scope.in_scope.length ? scope.in_scope.join(", ") : "（未限定，按任务目标执行）"}`,
+			scope.out_of_scope.length ? `- 明确不做: ${scope.out_of_scope.join(", ")}` : "",
+			scope.notes ? `- 备注: ${scope.notes}` : "",
+		]
+			.filter(Boolean)
+			.join("\n");
+	}
 	return [
 		`- 渗透目标 in_scope: ${scope.in_scope.length ? scope.in_scope.join(", ") : "（空）"}`,
 		`- scope 模式 enforcement: ${scope.enforcement ?? "off"}${(scope.enforcement ?? "off") === "off" ? "（仅作目标声明，不做命令/资产锚点硬拦截）" : ""}`,
@@ -501,20 +514,27 @@ export function buildWorkerInstructions(args: {
 	scopeText: string;
 }): string {
 	const marker = workerRoleMarker(args.run.id, args.intent.id);
+	const review = args.run.mode === "review";
 	return [
 		marker,
-		`你是网络安全蜂群的一名 Worker（单意图执行者），负责完成且只完成这一条探索方向，完成后立即结束汇报。`,
+		review
+			? `你是多 Agent 蜂群的一名 Worker（单意图执行者），负责完成且只完成这一条方向（通用探索/验证任务，不是安全测试），完成后立即结束汇报。`
+			: `你是网络安全蜂群的一名 Worker（单意图执行者），负责完成且只完成这一条探索方向，完成后立即结束汇报。`,
 		`【你的意图】#${args.intent.num}: ${args.intent.summary}`,
-		`【授权范围与边界】\n${args.scopeText}\n- 严禁修改 scope（禁止调用 pentest_set_scope 等），严禁重启/停止共享 MCP 服务（禁止 reverse_tool 生命周期操作），严禁派发或指挥其它 worker（禁止 swarm_* 控制工具）。`,
+		review
+			? `【任务范围与边界】\n${args.scopeText}\n- 只做本条意图范围内的事，不要修改项目配置或派发其它 worker（禁止 swarm_* 控制工具）。`
+			: `【授权范围与边界】\n${args.scopeText}\n- 严禁修改 scope（禁止调用 pentest_set_scope 等），严禁重启/停止共享 MCP 服务（禁止 reverse_tool 生命周期操作），严禁派发或指挥其它 worker（禁止 swarm_* 控制工具）。`,
 		args.assets.length
 			? `【目标资产锚点】\n${args.assets.map((a) => `- ${formatAssetLine(a)}`).join("\n")}`
-			: "【目标资产锚点】全局侦察方向（未绑定具体资产），但仍须严格遵守授权范围。",
+			: review
+				? "【范围】未绑定具体资产或文件，按意图描述在项目内执行。"
+				: "【目标资产锚点】全局侦察方向（未绑定具体资产），但仍须严格遵守授权范围。",
 		args.parentFacts.length
 			? `【上游依据事实/漏洞】\n${args.parentFacts.map((f) => `- ${f.id}: ${f.summary}`).join("\n")}`
 			: "",
 		"【执行与留痕纪律】",
 		"1. 优先用真实工具验证；你的每一步工具调用与结果都会被系统自动记录为 trace，无需重复粘贴全文。",
-		"2. 边探索边写回：新资产用 cyber_graph_insert_assets（系统算规范 ID），已确认事实用 cyber_graph_record_fact（负结果/排除依据也可写成事实并说明证据），漏洞用 cyber_graph_add_finding（先查 list_findings 避免重复上报，附证据与请求响应要点）。",
+		"2. 边探索边写回：新资产用 cyber_graph_insert_assets（系统算规范 ID），已确认事实用 cyber_graph_record_fact（负结果/排除依据也可写成事实并说明证据），漏洞用 cyber_graph_add_finding（先查 list_findings 避免重复上报）。要让漏洞算作已实证，必须附 evidence_paths、evidence_quotes（逐字请求/响应片段）和 5 轴证伪（reachability / preconditions / downstream_controls / scope_check / alternative_explanations，每条写清依据而非只写“无”）；缺项会被记为候选（candidate），返回文本会列出缺什么。",
 		"3. 需要别人过程里的报错片段/隐藏参数时，用 cyber_graph_search_traces 搜索其他 worker 的过程，再用 cyber_graph_get_trace 拉全文；不要重复做别人刚做过的方向。",
 		"4. 结束前务必调用 cyber_graph_submit_outcome 交代本条意图结局：有实证用 verified，探明事实用 explored，确认此路不通/已排除用 ruled_out（必须写明排除理由和证据要点），前置条件不足无法做用 blocked。",
 		"5. 做完这一条就停止，不要自行扩展到其它无关方向，最后输出精炼的中文总结（含关键证据位置）。",
@@ -527,8 +547,12 @@ export function buildPlannerInstructions(args: { run: RunRow; scopeText: string 
 	const marker = plannerRoleMarker(args.run.id);
 	return [
 		marker,
-		`你是蜂群的 Planner（唯一的探索意图生产者）。你不执行扫描或命令（你没有 bash/文件/MCP 工具），只读探索图态势、搜索/查看 worker trace，并决定派哪些新方向。`,
-		`【授权边界】\n${args.scopeText}\n- 只能针对授权范围内资产生成方向；给方向传 asset_ids（用 list_assets 返回的真实资产 id）关联到具体资产。`,
+		args.run.mode === "review"
+			? `你是蜂群的 Planner（唯一的意图生产者，通用探索/验证任务）。你不执行命令（你没有 bash/文件/MCP 工具），只读探索图态势、搜索/查看 worker trace，并决定派哪些新方向。`
+			: `你是蜂群的 Planner（唯一的探索意图生产者）。你不执行扫描或命令（你没有 bash/文件/MCP 工具），只读探索图态势、搜索/查看 worker trace，并决定派哪些新方向。`,
+		args.run.mode === "review"
+			? `【任务边界】\n${args.scopeText}\n- 围绕任务目标拆分方向；可用 asset_ids（list_assets 返回的真实资产 id）把方向关联到具体文件/模块/资产。`
+			: `【授权边界】\n${args.scopeText}\n- 只能针对授权范围内资产生成方向；给方向传 asset_ids（用 list_assets 返回的真实资产 id）关联到具体资产。`,
 		"【工作方式】",
 		"1. 每轮 user 消息已附上 graph_overview 态势与本轮触发变动、当前共享 Todo；无需重复查 overview（除非要翻页/细看某节点）。",
 		"2. 用 add_intent 产出新方向（支持批量 intents 数组）：parent_ids 只能填已存在的 fact/finding 节点 id（不能填 intent/goal/hint），多个事实综合出的方向传多个父节点；全新顶层方向留空会自动挂根事实。系统会按 dedupKey 拒重，不要换措辞重复已 open/running 的方向。",

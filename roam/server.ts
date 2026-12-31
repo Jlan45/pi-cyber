@@ -54,6 +54,87 @@ import { cyberPlugin } from "./plugin.ts";
 type StateData = Static<typeof CyberStateSchema>;
 type GuiData = Static<typeof CyberGuiSchema>;
 type EnterArgs = Static<typeof CyberEnterInput>;
+
+// Custom MCP entry validation (server-side copy: the worker's tools-reverse.ts cannot be imported by a server facet,
+// and this is the only server consumer). Mirrors `isBuiltinMcpName` in tools-reverse.ts for the start confirmation gate.
+const BUILTIN_MCP_NAMES: readonly string[] = ["ghidra", "ida-pro", "rizin", "jadx", "apk", "ipa"];
+const BUILTIN_MCP_ALIASES: ReadonlySet<string> = new Set(["ida", "ida_pro", "idapro", "r2"]);
+
+function isBuiltinMcpName(name: string): boolean {
+	const key = name.trim().toLowerCase();
+	return BUILTIN_MCP_NAMES.includes(key) || BUILTIN_MCP_ALIASES.has(key);
+}
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters (including newlines) must be refused
+const FORBIDDEN_COMMAND_CHARS = /[\x00-\x1f\x7f|&;<>()$`\\*?[\]{}!#~]/;
+const BARE_PROGRAM = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
+
+/** Splits a command line into words, honouring single and double quotes; `undefined` for an unbalanced quote. */
+function splitCommandWords(raw: string): string[] | undefined {
+	const words: string[] = [];
+	let current = "";
+	let quote: "'" | '"' | undefined;
+	for (const ch of raw) {
+		if (quote) {
+			if (ch === quote) quote = undefined;
+			else current += ch;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			continue;
+		}
+		if (/\s/.test(ch)) {
+			if (current) words.push(current);
+			current = "";
+			continue;
+		}
+		current += ch;
+	}
+	if (quote !== undefined) return undefined;
+	if (current) words.push(current);
+	return words;
+}
+
+/**
+ * Validates a custom MCP entry as the GUI saves it: its name must not be a built-in server's (or an alias of one), and
+ * its `startCommand` must be an absolute program path or a plain command: words separated by spaces, quotes allowed, no
+ * other shell metacharacter, no `$`/backtick expansion. The command runs on the session machine without a shell, so
+ * what is saved is exactly what starts.
+ */
+export function validateCustomMcpEntry(entry: {
+	name: string;
+	startCommand: string;
+}): { ok: true; name: string; startCommand: string } | { ok: false; reason: string } {
+	const name = entry.name.trim();
+	const startCommand = entry.startCommand.trim();
+	if (!name) return { ok: false, reason: "名称为空" };
+	if (isBuiltinMcpName(name)) {
+		return {
+			ok: false,
+			reason: `名称 "${name}" 与内置逆向 MCP 同名（内置: ${BUILTIN_MCP_NAMES.join(", ")}），请换一个名称`,
+		};
+	}
+	if (!startCommand) return { ok: false, reason: `"${name}" 的 startCommand 为空` };
+	if (FORBIDDEN_COMMAND_CHARS.test(startCommand)) {
+		return {
+			ok: false,
+			reason: `"${name}" 的 startCommand 含有不允许的字符（仅允许空格分隔的参数与引号，不允许 | & ; < > ( ) $ 反引号 * ? 等 shell 元字符或换行）`,
+		};
+	}
+	const words = splitCommandWords(startCommand);
+	if (!words) return { ok: false, reason: `"${name}" 的 startCommand 引号未闭合` };
+	const program = words[0];
+	if (!program) return { ok: false, reason: `"${name}" 的 startCommand 缺少程序` };
+	if (!posix.isAbsolute(program) && !BARE_PROGRAM.test(program)) {
+		return {
+			ok: false,
+			reason: `"${name}" 的 startCommand 程序必须是绝对路径或不带路径的命令名（收到 "${program}"）；该命令会在会话所在机器上执行`,
+		};
+	}
+	return { ok: true, name, startCommand };
+}
+
 type ScopeArgs = Static<typeof CyberScopeChange>;
 
 // NOTE: CyberStateSchema fingerprint is persisted per thing. Any change to CyberStateSchema (even widening a
@@ -662,18 +743,21 @@ export default defineFacet((host, self) => {
 				},
 
 				setCustomMcpsGui: async (args, ctx) => {
+					// A custom MCP's startCommand runs on the session machine (without a shell), so an entry is saved only
+					// when its name is not a built-in server's and its command is an absolute program path or a plain
+					// command: words separated by spaces, quotes allowed, no other shell metacharacter. Refused entries are
+					// dropped (not saved to .cyber/tools.json) and reported in the notice.
 					const current = snapshot();
-					const cleaned = args.entries
-						.map((e) => ({
-							name: e.name.trim(),
-							startCommand: e.startCommand.trim(),
-							timeoutSec: e.timeoutSec,
-							enabled: e.enabled,
-						}))
-						.slice(0, 30);
+					const cleaned: Array<{ name: string; startCommand: string; timeoutSec: number; enabled: boolean }> = [];
+					const refused: string[] = [];
+					for (const e of args.entries.slice(0, 30)) {
+						const checked = validateCustomMcpEntry({ name: e.name, startCommand: e.startCommand });
+						if (checked.ok) cleaned.push({ ...checked, timeoutSec: e.timeoutSec, enabled: e.enabled });
+						else refused.push(checked.reason);
+					}
 					if (current.workspaceDir) {
 						const tools = cleaned
-							.filter((e) => e.enabled && e.name && e.startCommand)
+							.filter((e) => e.enabled)
 							.map((e) => ({
 								name: e.name,
 								description: "GUI 自定义 MCP",
@@ -683,15 +767,19 @@ export default defineFacet((host, self) => {
 						const { env } = await envFor(current.machineId || "local", ctx);
 						await writeJsonEnv(env, posix.join(current.workspaceDir, ".cyber", "tools.json"), { tools }, ctx);
 					}
+					const savedText = current.workspaceDir
+						? `已保存 ${cleaned.length} 项自定义 MCP 配置并同步到 tools.json`
+						: `已保存 ${cleaned.length} 项自定义 MCP 配置`;
 					await changeGui(
 						(draft) => ({
 							...draft,
 							customMcps: cleaned,
 							notice: {
-								kind: "ok",
-								text: current.workspaceDir
-									? `已保存自定义 MCP 配置并同步到 tools.json`
-									: "已保存自定义 MCP 配置",
+								kind: refused.length > 0 ? "error" : "ok",
+								text:
+									refused.length > 0
+										? `${savedText}；已拒绝 ${refused.length} 项（命令会在会话所在机器上执行）: ${refused.join("；")}`
+										: savedText,
 								at: nowIso(),
 							},
 						}),

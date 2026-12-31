@@ -6,9 +6,10 @@ import {
   parseSimpleCommandArgv,
 } from "./pentest-guard.ts";
 import {
+  analyzeCommandTargets,
   checkScope,
-  extractHostsFromCommand,
   isAllowedAlways,
+  scopeCommandRule,
   type CyberScope,
 } from "./scope-core.ts";
 import type {
@@ -148,7 +149,8 @@ export function getRoleMeta(mode: SwarmMode, role: SwarmWorkerRole): RoleProfile
 
 /**
  * Hard worker-side bash guardrail for pentest mode: verifies workspace scope, optional worker
- * subScope, and quiet noise-profile command restrictions.
+ * subScope, and quiet noise-profile command restrictions. Under enforcement=confirm/block a command
+ * whose targets cannot be read (variables, files, scripts) is denied too: a worker cannot ask the user.
  */
 export function evaluatePentestWorkerBashGuard(input: {
   command: string;
@@ -156,30 +158,39 @@ export function evaluatePentestWorkerBashGuard(input: {
   subScope?: readonly string[];
 }): { allowed: boolean; reason?: string } {
   const enforcement = input.scope.enforcement ?? "confirm";
-  const hosts = enforcement === "off" || enforcement === "prompt-only" ? [] : extractHostsFromCommand(input.command);
 
-  for (const host of hosts) {
-    if (isAllowedAlways(input.scope, host)) continue;
-
-    const scopeRes = checkScope(input.scope, host);
-    if (!scopeRes.ok) {
+  if (enforcement !== "off" && enforcement !== "prompt-only") {
+    const analysis = analyzeCommandTargets(input.command);
+    const offending = analysis.hosts.filter(
+      (host) => !isAllowedAlways(input.scope, host) && !checkScope(input.scope, host).ok,
+    );
+    if (offending.length > 0) {
       return {
         allowed: false,
-        reason: `Swarm 越界拦截: ${scopeRes.reason}`,
+        reason: `Swarm 越界拦截: 目标 "${offending.join(", ")}" 不在 in_scope 内或命中 out_of_scope`,
+      };
+    }
+    if (analysis.unverifiable) {
+      return {
+        allowed: false,
+        reason: `Swarm 目标无法核验拦截: ${analysis.unverifiableReason ?? ""} worker 无法请求用户确认，请在命令中显式写出 in_scope 内的目标。`,
       };
     }
 
     if (input.subScope && input.subScope.length > 0) {
-      const narrowedScope: CyberScope = {
-        ...input.scope,
-        in_scope: [...input.subScope],
-      };
-      const subRes = checkScope(narrowedScope, host);
-      if (!subRes.ok) {
-        return {
-          allowed: false,
-          reason: `Swarm subScope 拦截: 目标 "${host}" 不在本 worker 分配的 subScope (${input.subScope.join(", ")}) 内。`,
+      for (const host of analysis.hosts) {
+        if (isAllowedAlways(input.scope, host)) continue;
+        const narrowedScope: CyberScope = {
+          ...input.scope,
+          in_scope: [...input.subScope],
         };
+        const subRes = checkScope(narrowedScope, host);
+        if (!subRes.ok) {
+          return {
+            allowed: false,
+            reason: `Swarm subScope 拦截: 目标 "${host}" 不在本 worker 分配的 subScope (${input.subScope.join(", ")}) 内。`,
+          };
+        }
       }
     }
   }
@@ -293,6 +304,7 @@ export function buildRoamWorkerPrompt(input: {
   targetName?: string;
   focusArea?: string;
   boardHint?: string;
+  enforcement?: CyberScope["enforcement"];
 }): string {
   const knownRole = isValidRoleForMode(input.mode, input.role)
     ? getRoleMeta(input.mode, input.role as SwarmWorkerRole)
@@ -308,6 +320,8 @@ export function buildRoamWorkerPrompt(input: {
           input.scopeText?.trim() ||
             "所有探测目标必须严格落在工作区 scope.json 的 in_scope 内，且绝不触碰 out_of_scope；行动前先确认授权范围。",
           "严格遵守 scope.json 的 noise_profile 限速与并发约束（默认 balanced；quiet 模式下禁用高噪音扫描/爆破工具，遇 429/503 立即降速退避）。",
+          input.scopeText?.trim() ? "" : scopeCommandRule(input.enforcement ?? "confirm"),
+          "你没有交互确认权：enforcement=confirm 时，目标无法核验或越界的命令会和越界命令一样被直接拒绝（规则见上方 scope 文本）。",
           "所有发现须去重并写入结构化资产/覆盖/漏洞证据库（资产、覆盖记录与带逐字引证+5轴证伪的漏洞记录），不能只留在对话里。",
         ]
       : [

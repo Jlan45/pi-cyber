@@ -16,6 +16,7 @@ import {
 	thingsStore,
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import { CyberSessionKind } from "../roam/contract.ts";
 import { CyberGraphStore } from "../roam/lib/graph/contracts.ts";
 import type { NodeRow, RunRow } from "../roam/lib/graph/types.ts";
 
@@ -177,4 +178,83 @@ it("LLM swarm_* tools and Server engine share one path: multi-agent run converge
 	await poll("second run stopped", 20_000, async () => {
 		return readGraph(async (s, ctx) => (await s.getRun!({ input: { runId: second.id } }, ctx)) as RunRow | null);
 	}, (r) => r?.status === "stopped");
+});
+
+it("swarm_start works in a session that never entered a Cyber mode: review run, silent mode-off Cyber thing", async () => {
+	tempRoot = mkdtempSync(join(tmpdir(), "pi-cyber-swarm-review-"));
+	stageRoot = mkdtempSync(join(tmpdir(), "pi-cyber-swarm-review-stage-"));
+	const staged = join(stageRoot, "pi-cyber");
+	mkdirSync(staged, { recursive: true });
+	cpSync(join(ROOT, "package.json"), join(staged, "package.json"));
+	cpSync(join(ROOT, "roam"), join(staged, "roam"), { recursive: true });
+	mkdirSync(join(staged, "src"), { recursive: true });
+	cpSync(join(ROOT, "src/shared"), join(staged, "src/shared"), { recursive: true });
+	mkdirSync(join(staged, "node_modules"), { recursive: true });
+	cpSync(join(ROOT, "node_modules/typebox"), join(staged, "node_modules/typebox"), { recursive: true });
+
+	t = await testServer({ plugins: [staged, TEST_MODEL_PROVIDER] }, context);
+	const store = await thingsStore(t.host, context);
+	const thisDevice = (await store.placesIn(store.pi, context)).find((r) => r.kind === "pi.environments.this-device");
+	assert.ok(thisDevice);
+
+	// No cyber_enter, no Cyber thing held: a plain session that only has a model.
+	h = await testHarness(
+		t,
+		{
+			plugins: [staged, ...HARNESS_BUILTINS],
+			location: { machine: thisDevice.thing as unknown as MachineId, folder: tempRoot as never },
+			settings: "agent thing",
+		},
+		context,
+	);
+
+	// The model asks for a plain multi-agent review with no mode argument: swarm_start must be offered and start a review run.
+	h.respond([
+		fauxAssistantMessage([
+			fauxToolCall("swarm_start", {
+				goal: "全量代码审查：逐模块核验错误处理",
+				max_workers: 1,
+				max_turns_per_intent: 2,
+				intent_timeout_seconds: 60,
+				seed_intents: ["核验入口模块的错误分支"],
+			}),
+		], { stopReason: "toolUse" }),
+		fauxAssistantMessage([fauxText("已启动审查蜂群")]),
+		...spares(60),
+	]);
+	const r1 = await h.ask("做多 Agent 代码审查", context);
+	assert.equal(r1.status, "done");
+	const toolTexts = h.results().map((r) => r.text).join("\n");
+	assert.ok(!/错误: .*swarm_start/.test(toolTexts), `swarm_start must be offered without a Cyber thing: ${toolTexts.slice(0, 600)}`);
+	const m = /runId=([0-9a-zA-Z-]+)/.exec(toolTexts);
+	assert.ok(m?.[1], `swarm_start tool result contains runId: ${toolTexts.slice(0, 600)}`);
+	assert.ok(toolTexts.includes("mode=review"), `tool result names the review mode: ${toolTexts.slice(0, 600)}`);
+	const runId = m[1];
+
+	// The run is a review run recorded against a Cyber thing of this session (made silently with mode "off").
+	const run = await readGraph(async (s, ctx) => (await s.getRun!({ input: { runId } }, ctx)) as RunRow | null);
+	assert.ok(run, "run persisted");
+	assert.equal(run.mode, "review");
+	assert.ok(run.thing, `review run is recorded against the session's Cyber thing: ${JSON.stringify(run).slice(0, 300)}`);
+	assert.equal(run.session, String(h.session));
+	const sessionWorkspace = h.workspace;
+	const madeRef = (await t.host.root(async (ctx) => {
+		const ref = await ctx.get(
+			CyberSessionKind.contract,
+			{ workspace: sessionWorkspace, thing: run.thing } as never,
+			{ readyTimeout: 3000 },
+		);
+		return (ref as unknown as { cyber?: { value?: { mode?: string; workspaceDir?: string } } }).cyber?.value;
+	}, context)) as { mode?: string; workspaceDir?: string } | undefined;
+	assert.equal(madeRef?.mode, "off", "silently made Cyber thing stays in mode off (no Cyber mode entered)");
+	assert.ok(!madeRef?.workspaceDir, "no workspace bound on the silently made Cyber thing");
+
+	// Review runs still converge through the same Server engine loops.
+	await poll("review run converged", 60_000, async () => {
+		return readGraph(async (s, ctx) => {
+			const r = (await s.getRun!({ input: { runId } }, ctx)) as RunRow | null;
+			const nodes = (await s.listNodes!({ input: { runId, kind: "intent" } }, ctx)) as NodeRow[];
+			return { run: r, intents: nodes };
+		});
+	}, (v) => v.run?.status === "done" && v.intents.length === 1 && (v.intents[0]?.state === "done" || v.intents[0]?.state === "blocked"));
 });

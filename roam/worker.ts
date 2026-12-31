@@ -9,7 +9,10 @@ import {
 	againAll,
 	againWhen,
 	HarnessPlugins,
+	HeldThings,
+	type Holding,
 	SessionHarness,
+	SessionSettings,
 	thingHarness,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { CyberSessionKind, type CyberStateData } from "./contract.ts";
@@ -18,7 +21,7 @@ import { makeGraphAgentTools } from "./lib/graph/agent-tools.ts";
 import { CyberGraphRpc } from "./lib/graph/contracts.ts";
 import { makeGraphGuardHooks } from "./lib/graph/guard-hooks.ts";
 import { parseGraphRoleMarker } from "./lib/graph/rules.ts";
-import { serveCyberWorkerExec } from "./lib/graph/worker-exec.ts";
+import { SWARM_AGENT_NAME_PREFIX, serveCyberWorkerExec } from "./lib/graph/worker-exec.ts";
 import { makeCyberHooks } from "./lib/guards.ts";
 import { buildCyberPromptSection } from "./lib/prompt-text.ts";
 import { stateToScope } from "./lib/scope-io.ts";
@@ -44,16 +47,37 @@ function withoutUndefined(obj: Record<string, unknown>): Record<string, unknown>
 	return out;
 }
 
-export default defineFacet((host, self) => {
+/** A prompt request as the slash-help decision reads it: its conversation and the agent's instructions. */
+export type SlashHelpInput = {
+	readonly conversationId: unknown;
+	readonly agent?: { readonly instructions?: string | undefined } | undefined;
+};
+
+/**
+ * Whether a request's conversation takes the `/cyber` slash-command help: the main conversation of any session (so
+ * `/cyber pentest` works before the session holds a Cyber thing) and the other conversations of a session that holds
+ * one; never a swarm planner or worker, which no person talks to through slash commands (known by its role marker or
+ * by its registration as a swarm subagent).
+ */
+export function showsCyberSlashHelp(
+	input: SlashHelpInput,
+	held: Holding | null | undefined,
+	settings: SessionSettings | null | undefined,
+): boolean {
+	if (parseGraphRoleMarker(input.agent?.instructions)) return false;
+	const known = settings?.known ? settings : undefined;
+	// No registry followed (a cold worker's first request): only the marker can tell a swarm conversation.
+	if (!known) return true;
+	const key = conversationKey(input.conversationId as never);
+	const name = known.conversations.get(key)?.name;
+	if (typeof name === "string" && name.startsWith(SWARM_AGENT_NAME_PREFIX)) return false;
+	if ((held?.things.get(CyberSessionKind.name)?.length ?? 0) > 0) return true;
+	return known.main === key;
+}
+
+export default defineFacet((host) => {
 	// Server-driven engine executes/reuses per-intent and planner conversations through this RPC.
 	serveCyberWorkerExec(host);
-
-	self.contribute(HarnessPlugins, [
-		defineExtension({
-			name: cyberPlugin.id("cyber-slash-help"),
-			sections: [section("cyber_slash_help", () => CYBER_SLASH_HELP)],
-		}),
-	]);
 
 	// Host-lifetime object reads registries and owns the per-session MCP pool and legacy runtime refs.
 	contribute(host, cyberPlugin.id("harness-runtime"), (self) => {
@@ -65,6 +89,21 @@ export default defineFacet((host, self) => {
 		const sessionHarness = self.registry(SessionHarness);
 		let currentNearest: CyberHeld | undefined;
 		let effectGeneration = 0;
+
+		// Installed in every conversation of the session. The `/cyber` slash-command help is a person's: swarm planner and
+		// worker conversations never take it (decided per request from the session's held things and subagent registry).
+		const heldThings = self.registry(HeldThings);
+		const sessionSettings = self.registry(SessionSettings);
+		self.contribute(HarnessPlugins, [
+			defineExtension({
+				name: cyberPlugin.id("cyber-slash-help"),
+				sections: [
+					section("cyber_slash_help", (input) =>
+						showsCyberSlashHelp(input, heldThings.value, sessionSettings.value) ? CYBER_SLASH_HELP : undefined,
+					),
+				],
+			}),
+		]);
 
 		const part = (things: readonly CyberHeld[], objects: SessionObjects) => {
 			const nearest = things.at(-1);
@@ -114,11 +153,20 @@ export default defineFacet((host, self) => {
 				hooks = makeCyberHooks({ runtime, currentState, resolveEnv });
 			}
 
-			// Unified server-driven graph swarm tools and guards are mounted whenever a Cyber thing exists,
-			// so planner/worker conversations keep working even if session mode is toggled mid-run.
-			if (nearest) {
-				const sessionId = String(nearest.workspace);
-				tools.push(...makeSwarmCoordinatorTools(sessionId, { thingId: String(nearest.thing), currentState }));
+			// Unified server-driven graph swarm tools and guards are mounted whenever a Cyber thing exists or the
+			// session has a workspace (swarm_start makes the thing silently when there is none, in mode off): the
+			// swarm is a general capability, not a Cyber mode. Planner/worker conversations keep working even if
+			// the session mode is toggled mid-run.
+			if (nearest || objects.here) {
+				const sessionId = String(nearest?.workspace ?? objects.here.info.value.workspace);
+				tools.push(
+					...makeSwarmCoordinatorTools(sessionId, {
+						objects,
+						things: things as CyberHeld[],
+						...(nearest ? { thingId: String(nearest.thing) } : {}),
+						currentState,
+					}),
+				);
 				tools.push(...makeGraphAgentTools(sessionId));
 				const graphHooks = makeGraphGuardHooks({
 					sessionId,

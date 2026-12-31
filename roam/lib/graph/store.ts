@@ -1,11 +1,14 @@
 // Chord implementation of the ARTEX dual-graph store (GraphBackend + ExtraStoreApi).
 
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import {
 	BACKGROUND_CONTEXT,
 	type Ctx,
 	eq,
 	type FacetHost,
 	type Implementation,
+	inArray,
 	type PiRoamPrincipal,
 	query,
 	type StoreSelf,
@@ -381,6 +384,29 @@ function newId(prefix: string): string {
 	return `${prefix}${crypto.randomUUID()}`;
 }
 
+/**
+ * The most activity detail stored inline in a row (bytes). Longer text is written whole to the file `detailRef`
+ * names, the same trace-spill mechanism the tool hooks use (evidence/traces/<run>/<node>/); the GUI shows at most a
+ * few thousand characters inline anyway. This keeps a run's activity table from growing by up to 120KB per step.
+ */
+export const ACTIVITY_DETAIL_INLINE_MAX = 16_384;
+/** Without a file to point at (no workspace, spill failed), this much is kept inline rather than losing the text. */
+const ACTIVITY_DETAIL_FALLBACK_MAX = 60_000;
+
+/** The longest prefix of `text` whose UTF-8 encoding fits in `maxBytes` (never splits a code point). */
+export function truncateUtf8(text: string, maxBytes: number): string {
+	if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+	let lo = 0;
+	let hi = Math.min(text.length, maxBytes);
+	// Invariant: byteLength(text.slice(0, lo)) <= maxBytes < byteLength(text.slice(0, hi)).
+	while (lo < hi) {
+		const mid = Math.ceil((lo + hi) / 2);
+		if (Buffer.byteLength(text.slice(0, mid), "utf8") <= maxBytes) lo = mid;
+		else hi = mid - 1;
+	}
+	return text.slice(0, lo);
+}
+
 async function collect<T>(rows: AsyncIterable<T>): Promise<T[]> {
 	const out: T[] = [];
 	for await (const row of rows) out.push(row);
@@ -498,11 +524,50 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 		return rows.map(toAsset);
 	};
 
+	const listNodeActivityTx = async (tx: Tx, runId: string, nodeId: string): Promise<ActivityRow[]> => {
+		// The activity table's by_node index reads only this node's rows (node ids are unique across runs); the
+		// run filter is a formality. Ids are `<run>:a<seq>`, so the index order is not numeric: sort by seq here.
+		const rows = await collect(
+			tx.rows(
+				activity,
+				query(GraphActivityTable)
+					.where((r) => eq(r.node, nodeId))
+					.orderBy((r) => r.seq, "asc"),
+			),
+		);
+		return rows.filter((r) => r.run === runId).map(toActivity);
+	};
+
 	const appendActivityTx = async (tx: Tx, input: AppendActivityArgs): Promise<{ id: string; seq: number }> => {
 		const rRun = await tx.get(runs, { id: input.runId });
 		const seq = (rRun?.activitySeq ?? 0) + 1;
 		if (rRun) tx.update(runs, { id: input.runId }, { activitySeq: seq });
 		const id = `${input.runId}:a${seq}`;
+
+		let detail = input.detail ?? "";
+		let detailRef = input.detailRef ?? "";
+		if (detail && Buffer.byteLength(detail, "utf8") > ACTIVITY_DETAIL_INLINE_MAX) {
+			if (!detailRef && rRun?.workspaceDir) {
+				// Same location the tool hooks spill to, so a run's traces sit together.
+				const filePath = join(
+					rRun.workspaceDir,
+					"evidence",
+					"traces",
+					input.runId,
+					input.node || "planner",
+					`activity-${seq}-${Math.random().toString(36).slice(2, 7)}.log`,
+				);
+				try {
+					await mkdir(dirname(filePath), { recursive: true });
+					await writeFile(filePath, detail, "utf8");
+					detailRef = filePath;
+				} catch {
+					// Spill is best-effort: keep more inline rather than lose the text.
+				}
+			}
+			detail = truncateUtf8(detail, detailRef ? ACTIVITY_DETAIL_INLINE_MAX : ACTIVITY_DETAIL_FALLBACK_MAX);
+		}
+
 		tx.put(activity, {
 			id,
 			run: input.runId,
@@ -515,8 +580,8 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 			toolUseId: input.toolUseId ?? "",
 			isError: input.isError ?? false,
 			summary: (input.summary ?? "").slice(0, 2000),
-			detail: (input.detail ?? "").slice(0, 120_000),
-			detailRef: input.detailRef ?? "",
+			detail,
+			detailRef,
 			metadata: input.metadata ?? null,
 			tokens: input.tokens ?? 0,
 			createdAt: input.createdAt ?? Date.now(),
@@ -547,10 +612,46 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 		runId: string,
 		nodeId: string,
 	): Promise<{ startSeq?: number; endSeq?: number; stepIds: number[] }> => {
-		const rows = (await listActivityTx(tx, runId)).filter((r) => r.node === nodeId).sort((a, b) => a.seq - b.seq);
+		const rows = await listNodeActivityTx(tx, runId, nodeId);
 		const stepIds = rows.slice(0, 100).map((r) => r.seq);
 		if (rows.length === 0) return { stepIds: [] };
 		return { startSeq: rows[0]!.seq, endSeq: rows[rows.length - 1]!.seq, stepIds };
+	};
+
+	/** The node query shared by listNodes / listNodesByState / countNodesByState: the run, then the optional filters. */
+	const nodeQuery = (input: { runId: string; kind?: string; states?: string[] }) => {
+		const kind = input.kind;
+		const states = input.states;
+		let q = query(GraphNodesTable).where((r) => eq(r.run, input.runId));
+		if (kind) q = q.where((r) => eq(r.kind, kind));
+		if (states && states.length > 0) q = q.where((r) => inArray(r.state, states));
+		return q;
+	};
+
+	const listNodesFilteredTx = async (
+		tx: Tx,
+		input: { runId: string; kind?: string; states?: string[]; limit?: number },
+	): Promise<NodeRow[]> => {
+		const q = nodeQuery(input);
+		if (input.limit === undefined) {
+			return (await collect(tx.rows(nodes, q))).map(toNode).sort((a, b) => a.num - b.num);
+		}
+		if (input.limit <= 0) return [];
+		// Filters apply in the index before the limit; the newest (highest num) are read and presented oldest-first.
+		const page = await tx.page(
+			nodes,
+			q.orderBy((r) => r.num, "desc"),
+			input.limit,
+		);
+		return page.items.map(toNode).reverse();
+	};
+
+	const countNodesByStateTx = async (tx: Tx, runId: string, kind?: string): Promise<Record<string, number>> => {
+		const counts: Record<string, number> = {};
+		for await (const row of tx.rows(nodes, nodeQuery({ runId, kind }))) {
+			counts[row.state] = (counts[row.state] ?? 0) + 1;
+		}
+		return counts;
 	};
 
 	const wroteTx = async (tx: Tx, runId: string, nodeId: string): Promise<WroteCounts> => {
@@ -821,6 +922,8 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 	const coverageTx = async (
 		tx: Tx,
 		runId: string,
+		/** The run's nodes when the caller already loaded them; loaded here otherwise. */
+		runNodesIn?: readonly NodeRow[],
 	): Promise<{
 		coverage: CoverageSummary;
 		untested: AssetRow[];
@@ -848,7 +951,7 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 		}
 		const denominator = [...denomMap.values()].sort((a, b) => a.num - b.num);
 
-		const runNodes = await listNodesTx(tx, runId);
+		const runNodes = runNodesIn ?? (await listNodesTx(tx, runId));
 		const nodeMap = new Map(runNodes.map((n) => [n.id, n]));
 		const anchorRows = (await collect(tx.rows(anchors, query(GraphAnchorsTable)))).filter((a) => a.run === runId);
 		const testedSet = new Set<string>();
@@ -1499,15 +1602,25 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 		listNodes: async (
 			input: { runId: string; kind?: string; states?: string[]; limit?: number },
 			ctx?: Ctx<PiRoamPrincipal>,
+		) => self.tx((tx) => listNodesFilteredTx(tx, input), ctx ?? BACKGROUND_CONTEXT),
+
+		countNodesByState: async (input: { runId: string; kind?: string }, ctx?: Ctx<PiRoamPrincipal>) =>
+			self.tx((tx) => countNodesByStateTx(tx, input.runId, input.kind), ctx ?? BACKGROUND_CONTEXT),
+
+		listNodesByState: async (
+			input: { runId: string; states: string[]; kind?: string; limit?: number },
+			ctx?: Ctx<PiRoamPrincipal>,
 		) =>
-			self.tx(async (tx) => {
-				let list = await listNodesTx(tx, input.runId);
-				if (input.kind) list = list.filter((n) => n.kind === input.kind);
-				if (input.states && input.states.length > 0) list = list.filter((n) => input.states!.includes(n.state));
-				list.sort((a, b) => a.num - b.num);
-				if (input.limit !== undefined) list = list.slice(0, input.limit);
-				return list;
-			}, ctx ?? BACKGROUND_CONTEXT),
+			self.tx(
+				(tx) =>
+					listNodesFilteredTx(tx, {
+						runId: input.runId,
+						kind: input.kind,
+						states: input.states,
+						limit: input.limit,
+					}),
+				ctx ?? BACKGROUND_CONTEXT,
+			),
 
 		listEdges: async (input: { runId: string }, ctx?: Ctx<PiRoamPrincipal>) =>
 			self.tx((tx) => listEdgesTx(tx, input.runId), ctx ?? BACKGROUND_CONTEXT),
@@ -2156,9 +2269,7 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 					if (ar) assetsList.push(toAsset(ar));
 				}
 
-				const nodeActs = (await listActivityTx(tx, input.runId))
-					.filter((a) => a.node === node.id)
-					.sort((a, b) => a.seq - b.seq);
+				const nodeActs = await listNodeActivityTx(tx, input.runId, node.id);
 				const activityTotal = nodeActs.length;
 				const detail: NodeDetailView = {
 					node,
@@ -2185,7 +2296,7 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 			self.tx(async (tx): Promise<RunSnapshotView> => {
 				const run = await getRunTx(tx, input.runId);
 				const allRunNodes = await listNodesTx(tx, input.runId);
-				const cov = await coverageTx(tx, input.runId);
+				const cov = await coverageTx(tx, input.runId, allRunNodes);
 				if (!run) {
 					return {
 						run: null,
@@ -2208,15 +2319,29 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 				let nodesFiltered = allRunNodes;
 				if (input.kind) nodesFiltered = nodesFiltered.filter((n) => n.kind === input.kind);
 				if (input.state) nodesFiltered = nodesFiltered.filter((n) => n.state === input.state);
-				nodesFiltered = [...nodesFiltered].sort((a, b) => a.num - b.num).slice(0, input.nodeLimit ?? 400);
+				// Same rule as listNodes with a limit: when the filter matches more than nodeLimit, keep the newest.
+				const nodeLimit = input.nodeLimit ?? 400;
+				nodesFiltered = [...nodesFiltered].sort((a, b) => a.num - b.num);
+				nodesFiltered = nodeLimit > 0 ? nodesFiltered.slice(-nodeLimit) : [];
 				const allTodos = (await listTodosTx(tx, input.runId)).sort((a, b) => a.position - b.position);
 				const allEdges = (await listEdgesTx(tx, input.runId)).slice(0, 2000);
 				const findingsList = (await listFindingsTx(tx, input.runId))
 					.sort((a, b) => b.createdAt - a.createdAt)
 					.slice(0, 100);
-				const recentActivity = (await listActivityTx(tx, input.runId))
-					.sort((a, b) => b.seq - a.seq)
-					.slice(0, input.activityLimit ?? 30);
+				// Newest first straight from the by_run_seq index: no read of the run's whole activity on every poll.
+				const activityLimit = input.activityLimit ?? 30;
+				const recentActivity =
+					activityLimit > 0
+						? (
+								await tx.page(
+									activity,
+									query(GraphActivityTable)
+										.where((r) => eq(r.run, input.runId))
+										.orderBy((r) => r.seq, "desc"),
+									activityLimit,
+								)
+							).items.map(toActivity)
+						: [];
 				return {
 					run,
 					counts: countsFromNodes(allRunNodes),
@@ -2240,7 +2365,7 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 					.filter((n) => n.kind === "goal")
 					.sort((a, b) => a.num - b.num)
 					.map((g) => ({ id: g.id, num: g.num, summary: g.summary, state: g.state }));
-				const cov = await coverageTx(tx, input.runId);
+				const cov = await coverageTx(tx, input.runId, allRunNodes);
 				const intents = allRunNodes.filter((n) => n.kind === "intent");
 				const recentExhaustedIntents = intents
 					.filter((n) => n.state === "exhausted")

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { DEFAULT_LEDGER_VIEW, type LedgerView } from "../roam/contract.ts";
-import { countEvidenceStats, formatGraphEvidenceSection, mergeGraphIntoLedger } from "../roam/lib/graph/merge-evidence.ts";
+import {countEvidenceStats, formatGraphEvidenceSection, mergeGraphIntoLedger, encodeGraphProofBlock } from "../roam/lib/graph/merge-evidence.ts";
 import type { AssetRow, FindingRow } from "../roam/lib/graph/types.ts";
 
 function mkAsset(id: string, label: string, type = "endpoint"): AssetRow {
@@ -83,6 +83,8 @@ it("mergeGraphIntoLedger unifies file ledger and graph findings/assets with dedu
 
 	const ga = mkAsset("endpoint:GET:http://127.0.0.1/a", "GET http://127.0.0.1/a");
 	const gf1 = mkFinding("gf-1", "反射型 XSS", "参数 q 反射脚本", "confirmed", [ga.id]);
+	// A graph finding is verified only with a passing proof block (the evidence gate); the duplicate below has none.
+	gf1.report = encodeGraphProofBlock({ verified: true, issues: [], matchedQuotes: 1, totalQuotes: 1 });
 	const dupManual = mkFinding("gf-dup", "手工记录的注入", "手工 SQL 注入摘要", "confirmed");
 	const gf2 = mkFinding("gf-2", "误报的测试", "被标记误报的项", "false_positive");
 

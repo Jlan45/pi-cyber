@@ -1,7 +1,7 @@
 // Chord tables for the ARTEX-style dual graph, intent frontier and full process recording.
 // Declared at version 1; all changes must evolve via evolveTable with a migration.
 
-import { bool, int, json, str, unknown } from "@earendil-works/pi-roam/v1";
+import { bool, evolveTable, int, json, str, unknown } from "@earendil-works/pi-roam/v1";
 import { cyberPlugin } from "../../plugin.ts";
 
 function unknownColumn() {
@@ -43,7 +43,7 @@ export const GraphRunsTable = cyberPlugin.table("graph-runs", {
 	indexes: { by_session: ["session", "id"], by_planner_conv: ["plannerConversation", "id"] },
 });
 
-export const GraphNodesTable = cyberPlugin.table("graph-nodes", {
+export const GraphNodesTableV1 = cyberPlugin.table("graph-nodes", {
 	version: 1,
 	columns: {
 		id: str(),
@@ -78,6 +78,14 @@ export const GraphNodesTable = cyberPlugin.table("graph-nodes", {
 		by_conv: ["conversation", "id"],
 	},
 });
+
+/**
+ * v2: `num`-ordered secondary indexes so a run's nodes can be read newest-first with a LIMIT straight from the
+ * index, instead of SQLite sorting every matching row (payload included) before the store slices.
+ */
+export const GraphNodesTable = evolveTable(GraphNodesTableV1, (t) =>
+	t.index("by_run_kind_num", ["run", "kind", "num"]).index("by_run_state_num", ["run", "state", "num"]),
+);
 
 export const GraphEdgesTable = cyberPlugin.table("graph-edges", {
 	version: 1,

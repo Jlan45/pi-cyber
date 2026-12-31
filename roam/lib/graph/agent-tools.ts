@@ -7,6 +7,8 @@ import type { HarnessTool } from "@earendil-works/pi-roam/v1/worker/harness";
 import { Type } from "typebox";
 import { cyberDirectTool } from "../tool-kit.ts";
 import { CyberGraphRpc } from "./contracts.ts";
+import { encodeGraphProofBlock, evaluateGraphFindingProof, type GraphProofBlock } from "./merge-evidence.ts";
+import type { TraceHit } from "./types.ts";
 
 export const GRAPH_TOOL_NAMES = [
 	"cyber_graph_overview",
@@ -283,7 +285,7 @@ export function makeGraphAgentTools(sessionId: string): HarnessTool[] {
 		cyberDirectTool({
 			name: "cyber_graph_add_finding",
 			description:
-				"登记一个已验证的漏洞发现（必须先拿到实证；先 list_findings 查重）。severity 如 critical/high/medium/low/info。",
+				"登记一个漏洞发现（必须先拿到实证；先 list_findings 查重）。severity 如 critical/high/medium/low/info。要成为已实证（verified）必须同时提供 evidence_paths、evidence_quotes（逐字请求/响应片段，至少一条逐字出现在本 run 的工具输出 trace 或 evidence/ 文件中）以及 5 轴证伪说明（reachability / preconditions / downstream_controls / scope_check / alternative_explanations，每条至少 20 字且不能只写“无”），否则按候选（candidate）记录并在返回中说明缺项。",
 			parameters: Type.Object({
 				name: Type.Optional(Type.String({ description: "漏洞名称" })),
 				severity: Type.String({ description: "严重级别：critical / high / medium / low / info" }),
@@ -292,10 +294,110 @@ export function makeGraphAgentTools(sessionId: string): HarnessTool[] {
 				evidence: Type.String({ description: "实证证据（请求响应、命令输出、PoC 结果要点）" }),
 				report: Type.Optional(Type.String({ description: "完整报告正文或补充说明" })),
 				asset_ids: assetIdsParam("受影响资产 id 字符串数组"),
-				evidence_paths: strList("证据文件路径列表"),
+				evidence_paths: strList("证据文件路径列表（位于工作区 evidence/ 下）"),
+				evidence_quotes: Type.Optional(
+					Type.Array(
+						Type.Object(
+							{
+								path: Type.String({ description: "引文所在证据文件路径（如 evidence/sqli.txt）" }),
+								quote: Type.String({ description: "逐字原文引证（请求/响应片段，至少 20 字符）" }),
+							},
+							{ description: "一条原文引证" },
+						),
+						{ description: "逐字引证列表，至少一条须能在 trace 或证据文件中逐字找到" },
+					),
+				),
+				reachability: Type.Optional(
+					Type.String({ description: "5 轴证伪①可达性：如何从攻击者位置到达该点（至少 20 字）" }),
+				),
+				preconditions: Type.Optional(
+					Type.String({ description: "5 轴证伪②前置条件：认证/配置/参数等前提，需说明如何满足（至少 20 字）" }),
+				),
+				downstream_controls: Type.Optional(
+					Type.String({
+						description: "5 轴证伪③下游控制/WAF：是否存在过滤、转义、WAF 及为何未拦截（至少 20 字）",
+					}),
+				),
+				scope_check: Type.Optional(
+					Type.String({ description: "5 轴证伪④范围核验：目标在授权范围内的依据（至少 20 字）" }),
+				),
+				alternative_explanations: Type.Optional(
+					Type.String({ description: "5 轴证伪⑤替代解释：为什么这不是误报/正常行为（至少 20 字）" }),
+				),
 			}),
 			run: async (args, api, context) => {
 				const conversation = String(api.conversationId);
+				// Evidence gate: the store always records a new finding as "confirmed", so the proof verdict is evaluated here and
+				// travels inside `report` as a machine-readable block that merge-evidence.ts reads back to decide verified vs candidate.
+				const quotes = ((args.evidence_quotes as unknown[] | undefined) ?? []).flatMap((raw) => {
+					if (!isRecord(raw)) return [];
+					return [{ path: String(raw.path ?? "").trim(), quote: String(raw.quote ?? "") }];
+				});
+				const hasProofFields =
+					quotes.length > 0 ||
+					Boolean(
+						args.reachability ||
+							args.preconditions ||
+							args.downstream_controls ||
+							args.scope_check ||
+							args.alternative_explanations,
+					);
+				let proof: GraphProofBlock = {
+					verified: false,
+					issues: [
+						"未提供 5 轴证伪与逐字引证（evidence_quotes / reachability / preconditions / downstream_controls / scope_check / alternative_explanations）",
+					],
+					matchedQuotes: 0,
+					totalQuotes: 0,
+				};
+				if (hasProofFields) {
+					// Anchor sources: (a) this run's trace library of recorded tool_result activity, (b) evidence files under the
+					// workspace evidence/ dir readable through the session's ExecutionEnv (when the session has one).
+					const traceTexts: string[] = [];
+					for (const q of quotes) {
+						if (!q.quote.trim()) continue;
+						let hits: unknown;
+						try {
+							hits = await callRpc(context, (rpc, c) =>
+								rpc.searchTraces({ conversation, query: q.quote.slice(0, 120), limit: 20 }, c),
+							);
+						} catch {
+							// Trace search unavailable: the quote simply does not count as anchored.
+							hits = [];
+						}
+						for (const h of Array.isArray(hits) ? (hits as TraceHit[]) : []) {
+							if (h?.kind === "tool_result" && !h.isError) traceTexts.push(`${h.snippet ?? ""}`);
+						}
+						const p = q.path;
+						if (p && api.env && /^evidence\//.test(p.replace(/^\.\//, "")) && !p.includes("..")) {
+							const read = await api.env.readTextFile(p, context).catch(() => null);
+							const text = read?.ok ? read.value : null;
+							if (text !== null) traceTexts.push(text.replace(/\r\n/g, "\n"));
+						}
+					}
+					proof = evaluateGraphFindingProof(
+						{
+							evidenceQuotes: quotes,
+							falsification: {
+								reachability: args.reachability,
+								preconditions: args.preconditions,
+								downstreamControls: args.downstream_controls,
+								scopeCheck: args.scope_check,
+								alternativeExplanations: args.alternative_explanations,
+							},
+						},
+						{ traceTexts },
+					);
+				}
+				const proofBlock = encodeGraphProofBlock(proof);
+				const report = args.report?.trim();
+				const reportWithProof = report ? `${report}\n\n${proofBlock}` : proofBlock;
+				const evidencePaths = [
+					...new Set([
+						...(args.evidence_paths ?? []).map((p) => p.trim()).filter(Boolean),
+						...quotes.map((q) => q.path).filter(Boolean),
+					]),
+				];
 				const result = await callRpc(context, (rpc, c) =>
 					rpc.addFinding(
 						omitUndefined({
@@ -305,14 +407,19 @@ export function makeGraphAgentTools(sessionId: string): HarnessTool[] {
 							vulnclass: args.vulnclass,
 							summary: args.summary,
 							evidence: args.evidence,
-							report: args.report,
+							report: reportWithProof,
 							assetIds: args.asset_ids,
-							evidencePaths: args.evidence_paths,
+							evidencePaths: evidencePaths.length ? evidencePaths : undefined,
 						}),
 						c,
 					),
 				);
-				return { text: jsonText(result), details: toDetails(result) };
+				const verdict = proof.verified ? "已实证 (verified)" : "候选 (candidate)";
+				const missing = proof.verified ? "" : `；缺项: ${proof.issues.join("；")}`;
+				return {
+					text: `已登记为${verdict}${missing}\n${jsonText(result)}`,
+					details: { ...(toDetails(result) as Record<string, unknown>), proof } as unknown as JsonValue,
+				};
 			},
 		}),
 

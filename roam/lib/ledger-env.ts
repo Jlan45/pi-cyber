@@ -341,6 +341,54 @@ export async function loadFindings(env: ExecutionEnv, dir: string, ctx: Context)
 	return Array.isArray(data.findings) ? (data.findings as PentestFinding[]) : [];
 }
 
+/** Minimum length for each of the 5 falsification axes and for each verbatim quote; one-word answers are not proof. */
+export const PROOF_AXIS_MIN_CHARS = 20;
+export const PROOF_QUOTE_MIN_CHARS = 20;
+
+export const FALSIFICATION_AXES: ReadonlyArray<readonly [keyof FalsificationCheck, string]> = [
+	["reachability", "可达性 (reachability)"],
+	["preconditions", "前置条件 (preconditions)"],
+	["downstreamControls", "下游控制/WAF (downstreamControls)"],
+	["scopeCheck", "范围核验 (scopeCheck)"],
+	["alternativeExplanations", "非漏洞替代解释 (alternativeExplanations)"],
+] as const;
+
+// Bare negations / placeholders that fill a field without saying anything ("none", "n/a", "无", "TODO", "...").
+const PLACEHOLDER_RE =
+	/^(?:-+|n\/?a|nil|null|none|unknown|tbd|todo|pending|placeholder|same as above|see above|无|没有|不适用|未知|待定|待补充|同上|略|\.{2,}|…+|[-–—/|]+)$/i;
+
+/** A field counts as a real axis answer only when it is long enough and not a bare negation/placeholder. */
+export function isMeaningfulProofText(text: string | undefined, minChars = PROOF_AXIS_MIN_CHARS): boolean {
+	const t = (text ?? "").replace(/\s+/g, " ").trim();
+	if (t.length < minChars) return false;
+	if (PLACEHOLDER_RE.test(t)) return false;
+	// A negation padded with punctuation ("none.", "无 ---", "n/a !!!") is still a bare negation.
+	const compact = t.replace(/[\s.,;:!?，。；：！？\-–—_/|()（）[\]]+/g, "").toLowerCase();
+	return !PLACEHOLDER_RE.test(compact);
+}
+
+/**
+ * Pure part of the proof gate shared with the graph tool: validates the 5 axes and quote lengths.
+ * Quote-to-source matching is done by the caller (ledger file vs. trace library) because the sources differ.
+ */
+export function checkFindingProofTexts(
+	falsification: Partial<Record<keyof FalsificationCheck, string>> | undefined,
+	evidenceQuotes: readonly string[],
+): string[] {
+	const issues: string[] = [];
+	for (const [key, label] of FALSIFICATION_AXES) {
+		if (!isMeaningfulProofText(falsification?.[key])) issues.push(`5 轴证伪门控缺失或过于简略: ${label}`);
+	}
+	const quotes = evidenceQuotes.map((q) => q.replace(/\r\n/g, "\n").trim()).filter(Boolean);
+	if (quotes.length === 0) issues.push("缺少原文引证 (evidence_quotes)");
+	for (const q of quotes) {
+		if (q.length < PROOF_QUOTE_MIN_CHARS) {
+			issues.push(`原文引证过短 (<${PROOF_QUOTE_MIN_CHARS} 字符，需逐字请求/响应片段): "${q.slice(0, 40)}"`);
+		}
+	}
+	return issues;
+}
+
 export async function verifyFindingProofEnv(
 	env: ExecutionEnv,
 	dir: string,
@@ -351,18 +399,8 @@ export async function verifyFindingProofEnv(
 	const scope = await readScopeEnv(env, dir, ctx);
 	const scopeRes = checkScope(scope, candidate.target);
 	if (!scopeRes.ok) issues.push(`目标不在授权范围: ${scopeRes.reason}`);
-	const axes: Array<[keyof FalsificationCheck, string]> = [
-		["reachability", "可达性 (reachability)"],
-		["preconditions", "前置条件 (preconditions)"],
-		["downstreamControls", "下游控制/WAF (downstreamControls)"],
-		["scopeCheck", "范围核验 (scopeCheck)"],
-		["alternativeExplanations", "非漏洞替代解释 (alternativeExplanations)"],
-	];
-	for (const [key, label] of axes) {
-		if (!candidate.falsification[key]?.trim()) issues.push(`5 轴证伪门控缺失: ${label}`);
-	}
+	issues.push(...checkFindingProofTexts(candidate.falsification, candidate.evidenceQuotes));
 	const quotes = candidate.evidenceQuotes.map((q) => q.replace(/\r\n/g, "\n").trim()).filter(Boolean);
-	if (quotes.length === 0) issues.push("缺少原文引证 (evidence_quotes)");
 	let matchedQuotes = 0;
 	const loaded = await readEvidenceEnv(env, dir, candidate.evidencePath, ctx);
 	if (!loaded.ok) issues.push(loaded.error);
@@ -392,9 +430,11 @@ export async function recordFindingEnv(env: ExecutionEnv, dir: string, input: Pe
 		},
 		ctx,
 	);
+	// A retest claiming "fixed" must still carry the original proof (evidence quotes + 5 axes); otherwise it stays a
+	// candidate so an unproven "fixed" cannot be used to close a finding that was never demonstrated.
 	const status: FindingStatus = input.mark_false_positive
 		? "false_positive"
-		: input.retest_status === "fixed"
+		: input.retest_status === "fixed" && proof.verified
 			? "fixed"
 			: proof.verified
 				? "verified"

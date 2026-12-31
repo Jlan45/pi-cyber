@@ -1,8 +1,9 @@
 import { posix } from "node:path";
-import type { Context } from "@earendil-works/pi-roam/v1";
+import { type Context, isChordError } from "@earendil-works/pi-roam/v1";
+import { RequestSettled, raiseAsAgents } from "@earendil-works/pi-roam/v1/worker";
 import { defineTool, type HarnessTool } from "@earendil-works/pi-roam/v1/worker/harness";
 import { Type } from "typebox";
-import type { CyberStateData } from "../contract.ts";
+import { CyberBashApproval, type CyberStateData } from "../contract.ts";
 import { type CyberHeld, nearestCyber, readCyberState, withCyberEdit } from "./cyber-access.ts";
 import { copyIntoDirEnv, readJsonEnv, writeJsonEnv } from "./env-fs.ts";
 import { PENTEST_TOOLS_CONFIG, REVERSE_TOOLS_CONFIG } from "./generated-assets.ts";
@@ -20,6 +21,100 @@ export const REVERSE_TOOL_CONFIGS: readonly CyberToolConfig[] = [
 		(t) => !(REVERSE_TOOLS_CONFIG.tools ?? []).some((r) => r.name === t.name),
 	),
 ];
+
+/** Reverse MCP servers this plugin ships (generated-assets.ts); a custom entry may not take one of their names. */
+export const BUILTIN_MCP_NAMES: readonly string[] = Object.freeze(
+	(REVERSE_TOOLS_CONFIG.tools ?? []).map((t) => t.name).filter((n) => typeof n === "string" && n.trim() !== ""),
+);
+
+/** Whether `name` (after alias resolution, so `ida` and `idapro` count too) is a built-in reverse MCP server. */
+export function isBuiltinMcpName(name: string | undefined): boolean {
+	if (!name?.trim()) return false;
+	const key = name.trim().toLowerCase();
+	const resolved = NAME_ALIASES[key] ?? key;
+	return BUILTIN_MCP_NAMES.some((n) => n.toLowerCase() === resolved);
+}
+
+/** Whether a raise failed because nobody may answer it: the session has no person, so no confirmation is possible. */
+export function nobodyMayAnswer(error: unknown): boolean {
+	return isChordError(error, "invalid") && error.reason === "args" && /nobody may answer/i.test(error.message ?? "");
+}
+
+const CUSTOM_START_ASK = "pi-cyber:custom-mcp-start-ask";
+
+type ApprovalRaise = typeof raiseAsAgents;
+
+export interface ReverseToolOptions {
+	/** Overridable for tests; defaults to the harness's `raiseAsAgents`. */
+	raiseApproval?: ApprovalRaise;
+}
+
+export type CustomStartGate =
+	| { kind: "proceed"; note?: string }
+	| { kind: "park"; signal: ReturnType<typeof RequestSettled.key> }
+	| { kind: "denied"; text: string };
+
+/**
+ * Confirmation gate for starting a custom (non-builtin) MCP entry: its `startCommand` runs on the session machine,
+ * so when the session has a person the call parks on a `CyberBashApproval` request showing the exact command.
+ * Without a person to ask (the raise is refused because nobody may answer) the start proceeds, saying so.
+ */
+export async function customMcpStartGate(input: {
+	name: string;
+	startCommand: string;
+	workspaceDir: string;
+	api: Pick<ToolApiSurface, "memo" | "readSignal">;
+	context: Context;
+	raise?: ApprovalRaise;
+}): Promise<CustomStartGate> {
+	const { name, startCommand, workspaceDir, api, context } = input;
+	// Pre-approval by configuration: an administrator lists entry names in PI_CYBER_PREAPPROVED_MCP (comma-separated) to
+	// spare the person the question for those commands only; the reply says the start was pre-approved.
+	const preapproved = (process.env.PI_CYBER_PREAPPROVED_MCP ?? "")
+		.split(",")
+		.map((n) => n.trim())
+		.filter(Boolean);
+	if (preapproved.includes(name))
+		return { kind: "proceed", note: `自定义 MCP "${name}" 已由 PI_CYBER_PREAPPROVED_MCP 配置预批准，直接启动。` };
+	const asked = await api.memo<{ request: string }>(CUSTOM_START_ASK, context);
+	if (!asked) {
+		const reason = `自定义 MCP "${name}" 将在会话所在机器上启动进程，请确认是否允许。`;
+		let receipt: Awaited<ReturnType<ApprovalRaise>>;
+		try {
+			receipt = await (input.raise ?? raiseAsAgents)(
+				CyberBashApproval,
+				{
+					input: {
+						command: startCommand.slice(0, 20_000),
+						reason: reason.slice(0, 2_000),
+						kind: "scope",
+						targets: [],
+						workspaceDir: workspaceDir.slice(0, 4096),
+					},
+					why: reason,
+				},
+				context,
+			);
+		} catch (error) {
+			if (nobodyMayAnswer(error)) return { kind: "proceed", note: "会话中没有可确认的人员，已直接启动。" };
+			throw error;
+		}
+		await api.memo(CUSTOM_START_ASK, { request: receipt.request } satisfies { request: string }, context);
+		return { kind: "park", signal: RequestSettled.key(receipt.request as never) };
+	}
+	const settled = (await api.readSignal(RequestSettled, asked.request, context)) as
+		| { kind: "value"; value: { status: string; result?: unknown } }
+		| undefined;
+	if (settled?.kind !== "value") return { kind: "park", signal: RequestSettled.key(asked.request as never) };
+	const r = settled.value.result;
+	const allowed =
+		settled.value.status === "resolved" &&
+		r !== null &&
+		typeof r === "object" &&
+		(r as { allow?: unknown }).allow === true;
+	if (!allowed) return { kind: "denied", text: `用户未批准启动自定义 MCP "${name}"，未执行。` };
+	return { kind: "proceed" };
+}
 
 const NAME_ALIASES: Record<string, string> = {
 	ida: "ida-pro",
@@ -129,7 +224,12 @@ export function mcpNamespacesForPart(pool: RoamMcpPool) {
 	return out;
 }
 
-export function makeReverseTools(pool: RoamMcpPool, bus: RefreshBus, things: readonly CyberHeld[]) {
+export function makeReverseTools(
+	pool: RoamMcpPool,
+	bus: RefreshBus,
+	things: readonly CyberHeld[],
+	options: ReverseToolOptions = {},
+) {
 	const stateFor = async (context: Context) => {
 		const held = nearestCyber(things);
 		if (!held) throw new Error("请先通过 cyber_enter 进入逆向工作区。");
@@ -165,7 +265,7 @@ export function makeReverseTools(pool: RoamMcpPool, bus: RefreshBus, things: rea
 	const lifecycleTool = cyberDirectTool({
 		name: "reverse_tool",
 		description:
-			"管理逆向 MCP 工具的生命周期与诊断（status / check / start / stop / reload）。start 会在会话所在机器上启动对应 stdio MCP 并等待 JSON-RPC 握手和 tools/list 完成；成功后其工具以 mcp__<server>__<tool> 出现在 Code Mode 命名空间中（ida-pro 对应 mcp__ida_pro）。切换 target 会重启该工具进程。也可在工作区 .cyber/tools.json 添加自定义 stdio MCP 配置（{ tools: [{ name, startCommand, mcp? }] }）后用 start 启动。",
+			"管理逆向 MCP 工具的生命周期与诊断（status / check / start / stop / reload）。start 会在会话所在机器上启动对应 stdio MCP 并等待 JSON-RPC 握手和 tools/list 完成；成功后其工具以 mcp__<server>__<tool> 出现在 Code Mode 命名空间中（ida-pro 对应 mcp__ida_pro）。切换 target 会重启该工具进程。也可在工作区 .cyber/tools.json 添加自定义 stdio MCP 配置（{ tools: [{ name, startCommand, mcp? }] }）后用 start 启动；自定义条目的 startCommand 必须是绝对程序路径或不含 shell 元字符的普通命令，且会话中有人时 start/reload 会先请求确认。",
 		parameters: Type.Object({
 			action: Type.Union([
 				Type.Literal("status"),
@@ -252,6 +352,23 @@ export function makeReverseTools(pool: RoamMcpPool, bus: RefreshBus, things: rea
 				return textReply(`已停止 MCP 服务器 ${cfg.name}。`, { name: cfg.name, status: "stopped" });
 			}
 
+			let approvalNote = "";
+
+			// A custom entry's startCommand is arbitrary code on the session machine: a person must approve its start.
+			if ((params.action === "start" || params.action === "reload") && !isBuiltinMcpName(cfg.name)) {
+				const gate = await customMcpStartGate({
+					name: cfg.name,
+					startCommand: cfg.startCommand ?? cfg.command ?? "",
+					workspaceDir: state.workspaceDir || env.cwd,
+					api,
+					context,
+					...(options.raiseApproval ? { raise: options.raiseApproval } : {}),
+				});
+				if (gate.kind === "park") return { kind: "sleep" as const, signals: [gate.signal] };
+				if (gate.kind === "denied") return textReply(gate.text, { name: cfg.name, status: "stopped" });
+				if (gate.note) approvalNote = gate.note;
+			}
+
 			const opts = await startOpts(env, cfg, state, api, params.target, params.tool_paths, context);
 			try {
 				const res =
@@ -267,7 +384,7 @@ export function makeReverseTools(pool: RoamMcpPool, bus: RefreshBus, things: rea
 								context,
 							);
 				bus.emit();
-				return textReply(res.text, {
+				return textReply(`${res.text}${approvalNote ? `\n\n${approvalNote}` : ""}`, {
 					name: cfg.name,
 					status: res.status,
 					namespace: mcpNamespaceFor(cfg.name),

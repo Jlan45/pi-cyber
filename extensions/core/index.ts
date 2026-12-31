@@ -759,6 +759,21 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand("cyber", {
     description:
       "Cyber 工作区总控: /cyber 选择项目→模式；或 [name | pentest|… | reverse <样本路径> | off]",
+    getArgumentCompletions: (prefix) => {
+      // The first word is a mode or a project name; `reverse` takes a sample path after it.
+      if (!prefix.includes(" ")) {
+        return [
+          { value: "pentest", label: "pentest", description: "进入渗透测试模式" },
+          { value: "reverse", label: "reverse", description: "进入逆向工程模式（可跟样本路径）" },
+          { value: "off", label: "off", description: "退出 Cyber 工作模式" },
+          ...listCyberProjects()
+            .map((project) => project.name)
+            .filter((name) => name.startsWith(prefix.trim()))
+            .map((name) => ({ value: name, label: name, description: "打开已有 Cyber 工作区" })),
+        ].filter((item) => item.value.startsWith(prefix.trim()) || prefix.trim() === "");
+      }
+      return null;
+    },
     handler: async (args, ctx) => {
       lastCtx = ctx;
       const raw = args.trim();

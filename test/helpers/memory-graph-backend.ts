@@ -51,6 +51,12 @@ function nowMs(): number {
 
 export class MemoryGraphBackend implements GraphBackend {
 	readonly events: string[] = [];
+	/**
+	 * Test instrumentation: activity rows a read had to look at one by one (a linear scan of the run's activity).
+	 * Reads that go through the per-node index (`nodeDetail`, `activitySeqRange`, settle/recover) leave it at 0, so
+	 * a test can assert they do not scan the whole run.
+	 */
+	activityRowsScanned = 0;
 	private readonly runs = new Map<string, RunRow>();
 	private readonly nodes = new Map<string, NodeRow>();
 	private readonly edges = new Map<string, EdgeRow>();
@@ -58,6 +64,8 @@ export class MemoryGraphBackend implements GraphBackend {
 	private readonly runAssets: RunAssetRow[] = [];
 	private readonly anchors: AnchorRow[] = [];
 	private readonly activity: ActivityRow[] = [];
+	/** Mirrors the Chord table's by_node index: a node's rows in seq order. */
+	private readonly activityByNode = new Map<string, ActivityRow[]>();
 	private readonly todos = new Map<string, TodoRow>();
 	private readonly findings = new Map<string, FindingRow>();
 	private assetSeq = 0;
@@ -538,17 +546,47 @@ export class MemoryGraphBackend implements GraphBackend {
 		}
 	}
 
+	/** The Chord store's inline cap, applied here too so engine tests see the same detail the GUI would. */
+	private static readonly DETAIL_INLINE_MAX = 16_384;
+
+	private nodeActivity(runId: string, nodeId: string): ActivityRow[] {
+		return (this.activityByNode.get(nodeId) ?? []).filter((a) => a.run === runId);
+	}
+
+	/** The run's activity rows a filter read walks: counts the scan, like the Chord store's full-table read would. */
+	private scanActivity(): ActivityRow[] {
+		this.activityRowsScanned += this.activity.length;
+		return this.activity;
+	}
+
 	async listNodes(input: { runId: string; kind?: string; states?: string[]; limit?: number }): Promise<NodeRow[]> {
-		return [...this.nodes.values()]
-			.filter(
-				(n) =>
-					n.run === input.runId &&
-					(!input.kind || n.kind === input.kind) &&
-					(!input.states || input.states.includes(n.state)),
-			)
-			.sort((a, b) => a.num - b.num)
-			.slice(0, input.limit ?? 1000)
-			.map(copy);
+		return this.listNodesFiltered({ ...input, limit: input.limit ?? 1000 });
+	}
+
+	async countNodesByState(input: { runId: string; kind?: string }): Promise<Record<string, number>> {
+		const counts: Record<string, number> = {};
+		for (const n of this.nodes.values()) {
+			if (n.run !== input.runId || (input.kind && n.kind !== input.kind)) continue;
+			counts[n.state] = (counts[n.state] ?? 0) + 1;
+		}
+		return counts;
+	}
+
+	async listNodesByState(input: { runId: string; states: string[]; kind?: string; limit?: number }): Promise<NodeRow[]> {
+		return this.listNodesFiltered({ runId: input.runId, kind: input.kind, states: input.states, limit: input.limit });
+	}
+
+	/** Filters apply before the limit; when truncating, the newest (highest num) are kept, presented oldest-first. */
+	private listNodesFiltered(input: { runId: string; kind?: string; states?: string[]; limit?: number }): NodeRow[] {
+		let list = [...this.nodes.values()].filter(
+			(n) =>
+				n.run === input.runId &&
+				(!input.kind || n.kind === input.kind) &&
+				(!input.states || input.states.includes(n.state)),
+		);
+		list.sort((a, b) => a.num - b.num);
+		if (input.limit !== undefined) list = input.limit > 0 ? list.slice(-input.limit) : [];
+		return list.map(copy);
 	}
 
 	async listEdges(input: { runId: string }): Promise<EdgeRow[]> {
@@ -875,19 +913,25 @@ export class MemoryGraphBackend implements GraphBackend {
 			toolUseId: input.toolUseId ?? "",
 			isError: input.isError ?? false,
 			summary: input.summary,
-			detail: input.detail ?? "",
+			// The Chord store spills longer text to a file (detailRef); this helper has no filesystem, so it truncates.
+			detail: (input.detail ?? "").slice(0, MemoryGraphBackend.DETAIL_INLINE_MAX),
 			detailRef: input.detailRef ?? "",
 			...(input.metadata !== undefined ? { metadata: copy(input.metadata) } : {}),
 			tokens: input.tokens ?? 0,
 			createdAt: input.createdAt ?? nowMs(),
 		};
 		this.activity.push(row);
+		if (row.node) {
+			const list = this.activityByNode.get(row.node);
+			if (list) list.push(row);
+			else this.activityByNode.set(row.node, [row]);
+		}
 		return { id: row.id, seq };
 	}
 
 	async searchTraces(input: { runId: string; query: string; excludeNode?: string; limit?: number }): Promise<TraceHit[]> {
 		const q = input.query.toLowerCase();
-		return this.activity
+		return this.scanActivity()
 			.filter(
 				(a) =>
 					a.run === input.runId &&
@@ -911,7 +955,7 @@ export class MemoryGraphBackend implements GraphBackend {
 	}
 
 	async getTrace(input: Param<"getTrace">): Promise<{ steps: ActivityRow[]; total: number }> {
-		const steps = this.activity.filter(
+		const steps = this.scanActivity().filter(
 			(a) =>
 				a.run === input.runId &&
 				(input.node === undefined || a.node === input.node) &&
@@ -928,7 +972,7 @@ export class MemoryGraphBackend implements GraphBackend {
 	}
 
 	private activitySeqRangeSync(runId: string, nodeId: string): { startSeq?: number; endSeq?: number; stepIds: number[] } {
-		const rows = this.activity.filter((a) => a.run === runId && a.node === nodeId);
+		const rows = this.nodeActivity(runId, nodeId);
 		if (rows.length === 0) return { stepIds: [] };
 		const seqs = rows.map((a) => a.seq);
 		return { startSeq: Math.min(...seqs), endSeq: Math.max(...seqs), stepIds: seqs };
@@ -959,7 +1003,7 @@ export class MemoryGraphBackend implements GraphBackend {
 		const parents = [...parentIds].map((id) => this.nodes.get(id)).filter((n): n is NodeRow => !!n).map(copy);
 		const children = [...childIds].map((id) => this.nodes.get(id)).filter((n): n is NodeRow => !!n).map(copy);
 		const assets = (await this.resolveAssetRefs({ runId: input.runId, refs: node.assetIds })).assets;
-		const activity = this.activity.filter((a) => a.run === input.runId && a.node === node.id).sort((a, b) => a.seq - b.seq);
+		const activity = this.nodeActivity(input.runId, node.id);
 		const seqs = activity.map((a) => a.seq);
 		return {
 			node: copy(node),
@@ -978,7 +1022,11 @@ export class MemoryGraphBackend implements GraphBackend {
 		const allNodes = [...this.nodes.values()].filter((n) => n.run === input.runId);
 		const coverage = run ? this.coverageForRun(run).coverage : computeCoverage([], new Set());
 		const findings = [...this.findings.values()].filter((f) => f.run === input.runId);
-		const activities = this.activity.filter((a) => a.run === input.runId).sort((a, b) => b.seq - a.seq).slice(0, input.activityLimit ?? 100);
+		const nodeLimit = input.nodeLimit ?? 1000;
+		const activities = this.scanActivity()
+			.filter((a) => a.run === input.runId)
+			.sort((a, b) => b.seq - a.seq)
+			.slice(0, input.activityLimit ?? 100);
 		return {
 			run: run ? copy(run) : null,
 			counts: countsFromNodes(allNodes),
@@ -989,7 +1037,8 @@ export class MemoryGraphBackend implements GraphBackend {
 			nodes: allNodes
 				.filter((n) => (!input.kind || n.kind === input.kind) && (!input.state || n.state === input.state))
 				.sort((a, b) => a.num - b.num)
-				.slice(0, input.nodeLimit ?? 1000)
+				// Same rule as listNodes with a limit: when more match than nodeLimit, keep the newest.
+				.slice(nodeLimit > 0 ? -nodeLimit : 0)
 				.map(copy),
 			edges: [...this.edges.values()].filter((e) => e.run === input.runId).map(copy),
 			findings: findings.map(copy),
@@ -1051,7 +1100,7 @@ export class MemoryGraphBackend implements GraphBackend {
 			todos,
 			assets,
 			anchors: this.anchors.filter((a) => a.run === input.runId).map((a) => ({ node: a.node, asset: a.asset })),
-			activityTotal: this.activity.filter((a) => a.run === input.runId).length,
+			activityTotal: this.scanActivity().filter((a) => a.run === input.runId).length,
 			coverage: copy(coverage),
 		};
 	}

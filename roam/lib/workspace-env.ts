@@ -31,6 +31,9 @@ const ALL_SUBDIRS = [
 	".cyber",
 ];
 
+/** Classic Pi's Cyber settings file (src/shared/workspace.ts getCyberSettingsPath), relative to the agent home. */
+const CYBER_SETTINGS_RELATIVE_PATH = ".pi/agent/pi-cyber/settings.json";
+
 const homeCache = new WeakMap<ExecutionEnv, string>();
 
 /** Home directory on the machine the ExecutionEnv belongs to (not the Pi server's home for SSH machines). */
@@ -72,6 +75,32 @@ export async function expandRemotePath(
 	return posix.resolve(baseCwd, trimmed);
 }
 
+/**
+ * Parent directory for a new engagement workspace when the caller gave none, with classic Pi's order
+ * (src/shared/workspace.ts getCyberWorkspaceRoot): `PI_CYBER_ROOT` in the session machine's shell, then
+ * `workspaceRoot` in ~/.pi/agent/pi-cyber/settings.json on that machine, then ~/cyber-workspaces there.
+ * Relative values resolve against that machine's home, as classic Pi resolves them.
+ */
+export async function defaultWorkspaceRoot(env: ExecutionEnv, context: Context): Promise<string> {
+	const home = await machineHome(env, context);
+	const fromShell = (await captureShell(env, 'printf %s "$PI_CYBER_ROOT"', context)).trim();
+	if (fromShell) return expandRemotePath(env, fromShell, home, context);
+	try {
+		const settings = await readJsonEnv<{ workspaceRoot?: unknown }>(
+			env,
+			posix.join(home, CYBER_SETTINGS_RELATIVE_PATH),
+			{},
+			context,
+		);
+		if (typeof settings.workspaceRoot === "string" && settings.workspaceRoot.trim()) {
+			return expandRemotePath(env, settings.workspaceRoot, home, context);
+		}
+	} catch {
+		// Unreadable settings fall back to the default, as classic Pi does.
+	}
+	return posix.join(home, "cyber-workspaces");
+}
+
 export interface EnsureWorkspaceInput {
 	workspaceDir?: string;
 	name?: string;
@@ -101,7 +130,7 @@ export async function ensureEngagementWorkspace(
 	} else if (input.mode && input.mode !== "off") {
 		const root = input.workspaceRoot?.trim()
 			? await expandRemotePath(env, input.workspaceRoot, env.cwd, context)
-			: posix.join(await machineHome(env, context), "cyber-workspaces");
+			: await defaultWorkspaceRoot(env, context);
 		const safeName = sanitizeWorkspaceName(
 			input.name?.trim() || input.targetPath?.split("/").filter(Boolean).pop() || "cyber",
 		);

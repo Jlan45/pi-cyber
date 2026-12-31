@@ -10,6 +10,7 @@ import type {
 	CoverageSummary,
 	EdgeRow,
 	FindingRow,
+	GraphMode,
 	IntentInput,
 	NodeDetailView,
 	NodeRow,
@@ -31,7 +32,7 @@ export interface CreateRunInput {
 	thing?: string;
 	goal: string;
 	goals?: string[];
-	mode: "pentest" | "reverse";
+	mode: GraphMode;
 	scope: CyberScope;
 	workspaceDir: string;
 	maxWorkers: number;
@@ -108,6 +109,17 @@ export interface GraphBackend {
 	}): Promise<{ ok: boolean; state: string; needAbort: boolean; conversation: string; message: string }>;
 	setNodeConversation(input: { runId: string; nodeId: string; conversation: string }): Promise<void>;
 	listNodes(input: { runId: string; kind?: string; states?: string[]; limit?: number }): Promise<NodeRow[]>;
+	/**
+	 * Per-state node counts of a run (all kinds, or one `kind`), without materialising node rows: `{ open: 3, done: 7 }`.
+	 * Replaces `listNodes` + a manual tally when only counts are needed (e.g. the drain / goal-met checks).
+	 */
+	countNodesByState(input: { runId: string; kind?: string }): Promise<Record<string, number>>;
+	/**
+	 * `listNodes` restricted to `states`, filtered in the index before `limit` is applied (so a small limit never
+	 * returns only the oldest nodes while matching newer ones exist). Ordered by `num` ascending; when more than
+	 * `limit` match, the NEWEST (`num` highest) are kept.
+	 */
+	listNodesByState(input: { runId: string; states: string[]; kind?: string; limit?: number }): Promise<NodeRow[]>;
 	listEdges(input: { runId: string }): Promise<EdgeRow[]>;
 
 	recordFact(input: {
@@ -190,6 +202,7 @@ export interface GraphBackend {
 		toolUseId?: string;
 		isError?: boolean;
 		summary: string;
+		/** Inline detail; the store keeps at most ACTIVITY_DETAIL_INLINE_MAX and spills longer text to `detailRef`. */
 		detail?: string;
 		detailRef?: string;
 		metadata?: unknown;
@@ -252,6 +265,8 @@ export interface SessionExecutor {
 		instructions: string;
 		maxTurns: number;
 		existingConversation?: string;
+		/** The worker intent's number, for its subagent row's name (`swarm <run> #<n>`). */
+		intentNum?: number;
 		model?: { provider: string; modelId: string };
 	}): Promise<{ conversation: string }>;
 	runTurn(input: {
@@ -261,8 +276,17 @@ export interface SessionExecutor {
 		requestId: string;
 		timeoutMs?: number;
 	}): Promise<SessionTurnResult>;
-	steer(input: { session: string; conversation: string; text: string; requestId: string }): Promise<void>;
-	stopConversation(input: { session: string; conversation: string }): Promise<void>;
+	steer(input: {
+		session: string;
+		conversation: string;
+		text: string;
+		requestId: string;
+	}): Promise<void | { ok: boolean }>;
+	stopConversation(input: { session: string; conversation: string }): Promise<void | { stopped: boolean }>;
+	/** Archives the session's subagent rows of a run (its planner and workers), once the run is over. */
+	archiveRun(input: { session: string; runId: string }): Promise<void>;
+	/** Archives one worker's subagent row (an intent stopped for good). */
+	archiveIntent(input: { session: string; runId: string; conversation: string }): Promise<void>;
 }
 
 export interface ExtraStoreApi {

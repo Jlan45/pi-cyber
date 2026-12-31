@@ -41,6 +41,8 @@ export const CYBER_GRAPH_STORE_METHODS = [
 	"intentControl",
 	"setNodeConversation",
 	"listNodes",
+	"countNodesByState",
+	"listNodesByState",
 	"listEdges",
 	"recordFact",
 	"insertAssets",
@@ -240,7 +242,11 @@ export const cyberEngineRpcAdmit: Admit<typeof CyberEngineRpc, PiRoamPrincipal> 
 			: DENIED_WORKER_OR_SERVER,
 	);
 
-/** Server engine -> session worker conversation execution RPC (create/reuse per-intent or planner conversation). */
+/**
+ * Server engine -> session worker conversation execution RPC (create/reuse per-intent or planner conversation). Each
+ * conversation it opens is registered as a session subagent (so the SubagentsBar and SubagentPane show the planner and
+ * every worker); `archiveRun`/`archiveIntent` archive those registrations when the run or intent ends.
+ */
 export const CyberWorkerExec = cyberPlugin.remote("worker-exec", {
 	version: 1,
 	params: { session: SessionId },
@@ -251,6 +257,8 @@ export const CyberWorkerExec = cyberPlugin.remote("worker-exec", {
 			obj({
 				runId: str(),
 				nodeId: opt(str()),
+				/** The intent's number (`#n`), for the worker's subagent name; left out, the node id's tail names it. */
+				intentNum: opt(int()),
 				role: oneOf("worker", "planner"),
 				instructions: str(),
 				maxTurns: int(),
@@ -259,6 +267,10 @@ export const CyberWorkerExec = cyberPlugin.remote("worker-exec", {
 			}),
 			okOut,
 		),
+		/** Archives the subagent registrations of every swarm conversation of `runId` (planner and workers). */
+		archiveRun: method(obj({ runId: str() }), okOut),
+		/** Archives the subagent registration of one worker conversation of `runId` (its intent archived). */
+		archiveIntent: method(obj({ runId: str(), conversation: str() }), okOut),
 		runTurn: method(
 			obj({
 				conversation: str(),

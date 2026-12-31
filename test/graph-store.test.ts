@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { type Context, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
@@ -8,8 +10,10 @@ import type { CyberScope } from "../roam/lib/core/scope-core.ts";
 import type { CreateRunInput } from "../roam/lib/graph/backend.ts";
 import { CyberGraphStore } from "../roam/lib/graph/contracts.ts";
 import { formatRunMarkdown } from "../roam/lib/graph/export.ts";
+import { ACTIVITY_DETAIL_INLINE_MAX } from "../roam/lib/graph/store.ts";
 import { type GraphStoreBackend, graphBackendFromStore } from "../roam/lib/graph/store-adapter.ts";
 import type { IntentInput, NodeRow } from "../roam/lib/graph/types.ts";
+import { MemoryGraphBackend } from "./helpers/memory-graph-backend.ts";
 import { stageRoamPlugin } from "./stage-roam.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -841,4 +845,240 @@ it("3. open 意图重试次数用尽后 claimNext 将其置为 blocked，而不�
 	assert.ok(node?.outcome, "blocked 带有 outcome");
 	const overview = await backend.overview({ runId: created.runId });
 	assert.equal(overview.counts.open, 0, "不再有 open 意图卡住收敛");
+});
+
+it("11. listNodes / listNodesByState 先按 states 过滤再截断，截断时保留最新节点；countNodesByState 按状态计数", async () => {
+	const { runId } = await newRun("newest");
+	const added = await backend.addIntents({
+		runId,
+		items: Array.from({ length: 12 }, (_, i) => ({ summary: `意图 ${i}` } as IntentInput)),
+	});
+	const intents = intentsOf(await backend.listNodes({ runId, kind: "intent" }));
+	assert.equal(intents.length, 12);
+	// 最老的 3 个意图停掉：open 9 个、stopped 3 个。
+	for (const id of added.ids.slice(0, 3)) {
+		const res = await backend.intentControl({ runId, nodeId: id, action: "stop", message: "test stop" });
+		assert.ok(res.ok, `stop ${id}`);
+	}
+
+	const top4 = await backend.listNodes({ runId, kind: "intent", limit: 4 });
+	assert.deepEqual(
+		top4.map((n) => n.num),
+		intents.slice(-4).map((n) => n.num),
+		"limit 截断保留 num 最高的节点，并按 num 升序返回",
+	);
+
+	const stopped = intents.slice(0, 3);
+	const newestStopped = await backend.listNodesByState({ runId, states: ["stopped"], limit: 2 });
+	assert.deepEqual(
+		newestStopped.map((n) => n.num),
+		stopped.slice(-2).map((n) => n.num),
+		"states 过滤发生在 limit 之前：只返回 stopped 中最新的 2 个",
+	);
+	assert.ok(newestStopped.every((n) => n.state === "stopped"), "listNodesByState 只返回请求的状态");
+	const newestOpen = await backend.listNodesByState({ runId, states: ["open"], limit: 3 });
+	assert.deepEqual(
+		newestOpen.map((n) => n.num),
+		intents.slice(-3).map((n) => n.num),
+		"open 的最新 3 个即 num 最高的 3 个意图",
+	);
+	const viaListNodes = await backend.listNodes({ runId, kind: "intent", states: ["stopped"], limit: 2 });
+	assert.deepEqual(viaListNodes.map((n) => n.id), newestStopped.map((n) => n.id), "listNodes 走同一条过滤路径");
+	assert.deepEqual(await backend.listNodes({ runId, limit: 0 }), []);
+	assert.deepEqual(await backend.listNodesByState({ runId, states: ["open"], limit: 0 }), []);
+	assert.equal((await backend.listNodes({ runId, kind: "intent", states: ["running"] })).length, 0);
+
+	const intentCounts = await backend.countNodesByState({ runId, kind: "intent" });
+	assert.deepEqual(intentCounts, { open: 9, stopped: 3 });
+	const allCounts = await backend.countNodesByState({ runId });
+	assert.equal(allCounts.open, 10, "9 个 open 意图 + 1 个 open goal");
+	assert.equal(allCounts.origin, 1, "origin fact");
+	assert.equal(allCounts.stopped, 3);
+
+	// snapshot 的 nodes 同样保留最新节点。
+	const snapshot = await backend.snapshot({ runId, nodeLimit: 3, activityLimit: 1 });
+	const allSorted = (await backend.listNodes({ runId })).sort((a, b) => a.num - b.num);
+	assert.deepEqual(
+		snapshot.nodes.map((n) => n.num),
+		allSorted.slice(-3).map((n) => n.num),
+	);
+	assert.deepEqual(snapshot.counts, { ...(await backend.snapshot({ runId })).counts });
+});
+
+it("12. 20k 条 activity 下 nodeDetail / activitySeqRange / settleIntent 按 node 索引读取，不扫描整个 run", async () => {
+	const { runId } = await newRun("activity-index");
+	const added = await backend.addIntents({
+		runId,
+		items: [{ summary: "噪音意图" }, { summary: "被结算的意图" }],
+	});
+	const running = await backend.claimNext({ runId, owner: "w1", leaseMs: 60_000, maxAttempts: 5 });
+	assert.ok(running, "认领到一个意图");
+	const noiseId = added.ids.find((id) => id !== running.id)!;
+	const settledId = running.id;
+	// claimNext 已为被认领的意图写了一条 state activity（seq 1），它属于该节点的范围。
+	const preExisting = (await backend.activitySeqRange({ runId, node: settledId })).stepIds;
+
+	// 噪音节点的行数远超单个节点正常会有的数量；每行带 detail，扫描成本可测量。
+	const NOISE_ROWS = 20_000;
+	const detail = "x".repeat(200);
+	for (let i = 0; i < NOISE_ROWS; i++) {
+		await backend.appendActivity({ runId, node: noiseId, kind: "tool_result", summary: `noise ${i}`, detail });
+	}
+	const settledSeqs: number[] = [];
+	for (let i = 0; i < 3; i++) {
+		const res = await backend.appendActivity({ runId, node: settledId, kind: "text", summary: `step ${i}` });
+		settledSeqs.push(res.seq);
+	}
+
+	// 预算按慢路径（扫描并物化 20k 行）的 1/4 以下设定；索引路径只读该节点的几行，实际在个位数毫秒。
+	const BUDGET_MS = 500;
+	let t0 = performance.now();
+	const range = await backend.activitySeqRange({ runId, node: settledId });
+	const rangeMs = performance.now() - t0;
+	const expectedSeqs = [...preExisting, ...settledSeqs];
+	assert.deepEqual(range, { startSeq: expectedSeqs[0], endSeq: settledSeqs[2], stepIds: expectedSeqs });
+	assert.ok(rangeMs < BUDGET_MS, `activitySeqRange ${rangeMs.toFixed(0)}ms 应远低于 ${BUDGET_MS}ms`);
+
+	t0 = performance.now();
+	const detailView = await backend.nodeDetail({ runId, nodeId: settledId });
+	const detailMs = performance.now() - t0;
+	assert.equal(detailView.activityTotal, expectedSeqs.length);
+	assert.deepEqual(
+		detailView.activity.map((a) => a.seq),
+		expectedSeqs,
+	);
+	assert.deepEqual(detailView.traceRange, { startSeq: expectedSeqs[0], endSeq: settledSeqs[2], count: 4 });
+	assert.ok(detailMs < BUDGET_MS, `nodeDetail ${detailMs.toFixed(0)}ms 应远低于 ${BUDGET_MS}ms`);
+
+	t0 = performance.now();
+	const settled = await backend.settleIntent({
+		runId,
+		nodeId: settledId,
+		owner: "w1",
+		outcomeState: "done",
+		lastText: "完成",
+	});
+	const settleMs = performance.now() - t0;
+	assert.equal(settled.changed, true);
+	assert.equal(settled.node?.state, "done");
+	assert.deepEqual(settled.node?.outcome?.stepIds, expectedSeqs, "outcome 的 stepIds 来自该节点的 activity 范围");
+	assert.ok(settleMs < BUDGET_MS, `settleIntent ${settleMs.toFixed(0)}ms 应远低于 ${BUDGET_MS}ms`);
+
+	// 快照的 recentActivity 同样只按 seq 索引读最近几条：最新的 5 个 seq（含结算写入的 state 行）。
+	const lastSeq = (await backend.getRun({ runId }))?.activitySeq ?? 0;
+	t0 = performance.now();
+	const snap = await backend.snapshot({ runId, nodeLimit: 5, activityLimit: 5 });
+	const snapMs = performance.now() - t0;
+	assert.deepEqual(
+		snap.recentActivity.map((a) => a.seq),
+		Array.from({ length: 5 }, (_, i) => lastSeq - i),
+	);
+	assert.ok(snapMs < BUDGET_MS, `snapshot ${snapMs.toFixed(0)}ms 应远低于 ${BUDGET_MS}ms`);
+	assert.equal(snap.counts.done, 1);
+});
+
+it("13. MemoryGraphBackend：nodeDetail / activitySeqRange / settleIntent 不线性扫描 activity", async () => {
+	const mem = new MemoryGraphBackend();
+	const id = uniq("mem-activity");
+	await mem.createRun({
+		id,
+		session: `session-${id}`,
+		goal: "内存后端索引测试",
+		mode: "pentest",
+		scope: makeScope([]),
+		workspaceDir: "",
+		maxWorkers: 1,
+		maxTurns: 0,
+		intentTimeoutSeconds: 60,
+		maxRetries: 2,
+		heartbeatSeconds: 30,
+		stopMode: "exhaust_frontier",
+	});
+	const added = await mem.addIntents({ runId: id, items: [{ summary: "噪音" }, { summary: "结算" }] });
+	const running = await mem.claimNext({ runId: id, owner: "w1", leaseMs: 60_000, maxAttempts: 5 });
+	assert.ok(running);
+	const noiseId = added.ids.find((nid) => nid !== running.id)!;
+	for (let i = 0; i < 20_000; i++) {
+		await mem.appendActivity({ runId: id, node: noiseId, kind: "tool_result", summary: `noise ${i}`, detail: "x" });
+	}
+	const steps = [1, 2, 3].map((i) => i);
+	for (const i of steps) await mem.appendActivity({ runId: id, node: running.id, kind: "text", summary: `step ${i}` });
+
+	mem.activityRowsScanned = 0;
+	const range = await mem.activitySeqRange({ runId: id, node: running.id });
+	assert.deepEqual(range.stepIds, [20_001, 20_002, 20_003]);
+	const view = await mem.nodeDetail({ runId: id, nodeId: running.id });
+	assert.equal(view.activityTotal, 3);
+	await mem.settleIntent({ runId: id, nodeId: running.id, owner: "w1", outcomeState: "done", lastText: "ok" });
+	await mem.recoverExpiredLeases({ runId: id, now: Date.now() + 10_000, maxAttempts: 5 });
+	assert.equal(mem.activityRowsScanned, 0, "按 node 索引的读取不扫描 activity 数组");
+
+	await mem.getTrace({ runId: id });
+	assert.ok(mem.activityRowsScanned > 0, "过滤器读取仍会计数，证明计数器有效");
+});
+
+it("14. appendActivity 超过 16KB 的 detail 落盘到 detailRef，行内最多保留 16KB", async () => {
+	const workDir = mkdtempSync(join(tmpdir(), "cyber-detail-"));
+	try {
+		const { runId } = await newRun("detail-spill", { workspaceDir: workDir });
+		const added = await backend.addIntents({ runId, items: [{ summary: "意图" }] });
+		const nodeId = added.ids[0]!;
+
+		// 1) 未给 detailRef：store 把全文写到 evidence/traces/<run>/<node>/ 下，行内截到 16KB。
+		const big = `参数:\n{}\n\n结果:\n${"y".repeat(100_000)}`;
+		const spilled = await backend.appendActivity({ runId, node: nodeId, kind: "tool_result", summary: "big", detail: big });
+		const [row] = (await backend.getTrace({ runId, node: nodeId, stepIds: [spilled.seq] })).steps;
+		assert.ok(row, "行已写入");
+		assert.ok(row.detailRef, "长 detail 应有 detailRef");
+		assert.ok(
+			row.detailRef.startsWith(join(workDir, "evidence", "traces", runId, nodeId)),
+			`detailRef 应位于 run 的 evidence/traces 目录: ${row.detailRef}`,
+		);
+		assert.equal(readFileSync(row.detailRef, "utf8"), big, "文件保存完整文本");
+		assert.ok(Buffer.byteLength(row.detail, "utf8") <= ACTIVITY_DETAIL_INLINE_MAX, "行内 detail 不超过 16KB");
+		assert.ok(row.detail.length > 0 && big.startsWith(row.detail), "行内保留的是前缀");
+
+		// 2) 调用方已给 detailRef（tool hook 的落盘路径）：行内同样截到 16KB，detailRef 原样保留。
+		const given = await backend.appendActivity({
+			runId,
+			node: nodeId,
+			kind: "tool_result",
+			summary: "given ref",
+			detail: "z".repeat(40_000),
+			detailRef: "/tmp/given-ref.log",
+		});
+		const [givenRow] = (await backend.getTrace({ runId, node: nodeId, stepIds: [given.seq] })).steps;
+		assert.equal(givenRow.detailRef, "/tmp/given-ref.log");
+		assert.ok(Buffer.byteLength(givenRow.detail, "utf8") <= ACTIVITY_DETAIL_INLINE_MAX);
+
+		// 3) 多字节字符：按字节而不是字符截断，且不切坏代理对。
+		const cjk = await backend.appendActivity({ runId, node: nodeId, kind: "text", summary: "cjk", detail: "汉".repeat(10_000) });
+		const [cjkRow] = (await backend.getTrace({ runId, node: nodeId, stepIds: [cjk.seq] })).steps;
+		assert.ok(Buffer.byteLength(cjkRow.detail, "utf8") <= ACTIVITY_DETAIL_INLINE_MAX);
+		assert.ok(cjkRow.detail.length > 5000, "按字节截断后仍保留尽可能多的字符");
+		assert.equal(cjkRow.detail.isWellFormed(), true);
+
+		// 4) 16KB 以内不落盘。
+		const small = await backend.appendActivity({ runId, node: nodeId, kind: "text", summary: "small", detail: "s".repeat(1000) });
+		const [smallRow] = (await backend.getTrace({ runId, node: nodeId, stepIds: [small.seq] })).steps;
+		assert.equal(smallRow.detailRef, "");
+		assert.equal(smallRow.detail.length, 1000);
+	} finally {
+		rmSync(workDir, { recursive: true, force: true });
+	}
+});
+
+it("15. 没有 workspaceDir 无法落盘时，长 detail 保留 60KB 行内兜底而不是全部丢失", async () => {
+	const { runId } = await newRun("detail-nospill", { workspaceDir: "" });
+	const added = await backend.addIntents({ runId, items: [{ summary: "意图" }] });
+	const res = await backend.appendActivity({
+		runId,
+		node: added.ids[0],
+		kind: "tool_result",
+		summary: "big",
+		detail: "q".repeat(100_000),
+	});
+	const [row] = (await backend.getTrace({ runId, node: added.ids[0], stepIds: [res.seq] })).steps;
+	assert.equal(row.detailRef, "", "无处落盘");
+	assert.equal(row.detail.length, 60_000, "兜底保留 60KB");
 });

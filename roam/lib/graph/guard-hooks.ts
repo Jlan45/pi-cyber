@@ -6,13 +6,14 @@ import type { Context, JsonValue } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv, HookApi, ToolExecutionResult } from "@earendil-works/pi-roam/v1/worker";
 import { hook, ToolTask } from "@earendil-works/pi-roam/v1/worker";
 import type { CyberStateData } from "../../contract.ts";
-import { wrapUntrustedDataEnvelope } from "../core/pentest-guard.ts";
 import { evaluatePentestWorkerBashGuard, evaluateReverseWorkerBashGuard } from "../core/role-core.ts";
 import { type CyberScope, defaultScope } from "../core/scope-core.ts";
 import { writeTextEnv } from "../env-fs.ts";
+import { isEnvelopeWrappedTool, wrapToolResultOutput } from "../guards.ts";
 import { stateToScope } from "../scope-io.ts";
 import { isWorkerMcpReadAllowed } from "./mcp-gateway.ts";
 import { parseGraphRoleMarker } from "./rules.ts";
+import type { GraphMode } from "./types.ts";
 
 export const PLANNER_ALLOWED_TOOLS = [
 	"cyber_graph_overview",
@@ -58,13 +59,36 @@ export const WORKER_FORBIDDEN_TOOL_NAMES = [
 
 const WORKER_FORBIDDEN_TOOL_SET: ReadonlySet<string> = new Set(WORKER_FORBIDDEN_TOOL_NAMES);
 
+/**
+ * Tools that can reach the network or run arbitrary code on the session machine: when the guard cannot read the
+ * worker's scope/mode it refuses these (fail closed) and lets read-only tools through.
+ */
+export function isNetworkRelevantTool(toolName: string): boolean {
+	return toolName === "bash" || toolName === "pentest_fetch" || toolName.startsWith("mcp__");
+}
+
+/** Tools with no side effects that stay allowed when the guard cannot read the run's scope. */
+export const READ_ONLY_TOOL_NAMES: readonly string[] = [
+	"read",
+	"grep",
+	"ls",
+	"glob",
+	"find",
+	...PLANNER_ALLOWED_TOOLS.filter((n) => !/add_intent|prove_goal|kill_work|steer_work|update_todos/.test(n)),
+];
+
+/** The block reason for a network-relevant tool while the guard cannot read the run's scope. */
+export function guardUnreadableBlock(toolName: string): string {
+	return `护栏暂时无法读取本 worker 的 scope/模式（runGuardInfo 超时或异常），为避免越界已拒绝网络相关工具 ${toolName}。请稍后重试；若持续出现，请联系 Coordinator 检查该 graph run 的状态。`;
+}
+
 export type GraphRoleMarkerInfo = { role: "worker" | "planner"; runId: string; nodeId?: string } | null;
 
 export function decideGraphBeforeTool(input: {
 	marker: GraphRoleMarkerInfo;
 	toolName: string;
 	args: Record<string, unknown>;
-	mode?: "pentest" | "reverse" | "off";
+	mode?: GraphMode | "off";
 	scope?: CyberScope;
 	workspaceDir?: string;
 }): { block: string } | undefined {
@@ -127,7 +151,7 @@ export function decideGraphBeforeTool(input: {
 }
 
 export interface RunGuardInfo {
-	mode: "pentest" | "reverse";
+	mode: GraphMode;
 	scope: CyberScope;
 	workspaceDir: string;
 }
@@ -173,16 +197,22 @@ function resultTextOf(result: ToolExecutionResult): string {
 
 export function makeGraphGuardHooks(deps: GraphGuardDeps) {
 	const runInfoCache = new Map<string, { at: number; info: RunGuardInfo }>();
-	const getRunInfo = async (runId: string, context: Context): Promise<RunGuardInfo | undefined> => {
+	/**
+	 * Reads a run's guard info. `failed` is set when a configured `runGuardInfo` timed out, threw or answered nothing:
+	 * the caller then fails closed for network-relevant tools. Without a configured `runGuardInfo` the session state
+	 * is the fallback, as before.
+	 */
+	const getRunInfo = async (runId: string, context: Context): Promise<{ info?: RunGuardInfo; failed: boolean }> => {
 		const hit = runInfoCache.get(runId);
-		if (hit && Date.now() - hit.at < 2000) return hit.info;
-		if (!deps.runGuardInfo) return undefined;
+		if (hit && Date.now() - hit.at < 2000) return { info: hit.info, failed: false };
+		if (!deps.runGuardInfo) return { failed: false };
 		try {
 			const info = await withTimeout(deps.runGuardInfo(runId, context), 4000);
-			if (info) runInfoCache.set(runId, { at: Date.now(), info });
-			return info;
+			if (!info) return { failed: true };
+			runInfoCache.set(runId, { at: Date.now(), info });
+			return { info, failed: false };
 		} catch {
-			return undefined;
+			return { failed: true };
 		}
 	};
 	const before = hook(ToolTask, {
@@ -196,14 +226,14 @@ export function makeGraphGuardHooks(deps: GraphGuardDeps) {
 				const marker = parseGraphRoleMarker(agent.instructions);
 				if (!marker) return undefined;
 				const state = deps.currentState();
-				const runInfo = marker.role === "worker" ? await getRunInfo(marker.runId, context) : undefined;
-				const scope = runInfo ? runInfo.scope : state ? stateToScope(state) : undefined;
-				const mode = runInfo
-					? runInfo.mode
-					: state?.mode === "pentest" || state?.mode === "reverse"
-						? state.mode
-						: "off";
-				const workspaceDir = runInfo ? runInfo.workspaceDir : state?.workspaceDir;
+				const runInfo = marker.role === "worker" ? await getRunInfo(marker.runId, context) : { failed: false };
+				// Fail closed: without the run's scope the role allowlists above still apply, but anything that can
+				// reach the network or run code is refused instead of running unguarded with mode "off" and no scope.
+				if (runInfo.failed && isNetworkRelevantTool(call.name)) return { block: guardUnreadableBlock(call.name) };
+				const info = runInfo.info;
+				const scope = info ? info.scope : state ? stateToScope(state) : undefined;
+				const mode = info ? info.mode : state?.mode === "pentest" || state?.mode === "reverse" ? state.mode : "off";
+				const workspaceDir = info ? info.workspaceDir : state?.workspaceDir;
 				const args =
 					call.arguments && typeof call.arguments === "object" && !Array.isArray(call.arguments)
 						? (call.arguments as Record<string, unknown>)
@@ -217,6 +247,8 @@ export function makeGraphGuardHooks(deps: GraphGuardDeps) {
 					...(workspaceDir !== undefined ? { workspaceDir } : {}),
 				});
 			} catch {
+				// A hook failure must not silently allow a network-relevant call (fail closed); read-only tools pass.
+				if (isNetworkRelevantTool(call.name)) return { block: guardUnreadableBlock(call.name) };
 				return undefined;
 			}
 		},
@@ -292,12 +324,20 @@ export function makeGraphGuardHooks(deps: GraphGuardDeps) {
 					// Never let trace bookkeeping failure break a tool result.
 				}
 
-				// Wrap bash output for the model in an untrusted-data envelope AFTER full raw trace capture.
-				if (call.name === "bash" && result.isError !== true) {
-					const preview = rawResultText.slice(0, 20_000);
-					const { wrapped } = wrapUntrustedDataEnvelope("bash", preview);
-					const nonText = (Array.isArray(result.output) ? result.output : []).filter((p) => p?.type !== "text");
-					return { ...result, output: [{ type: "text" as const, text: wrapped }, ...nonText] };
+				// Wrap output from the workspace/targets or the network (bash, read, grep, ls, pentest_fetch, mcp__*)
+				// for the model in an untrusted-data envelope AFTER full raw trace capture.
+				if (isEnvelopeWrappedTool(call.name) && result.isError !== true) {
+					const runInfo = runInfoCache.get(marker.runId)?.info;
+					return await wrapToolResultOutput(
+						call,
+						result,
+						{
+							workspaceDir: runInfo?.workspaceDir || deps.currentState()?.workspaceDir || undefined,
+							resolveEnv: deps.resolveEnv,
+						},
+						String(api.conversationId),
+						context,
+					);
 				}
 			} catch {
 				// Best-effort trace recording only.

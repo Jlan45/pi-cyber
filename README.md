@@ -218,11 +218,55 @@ Pi Roam 侧的蜂群参考 ARTEX 的图结构与推进模型重构，**保留并
 
 ## 开发
 
+提交前的完整门禁是 `npm run check`，它依次跑：
+
+1. `npm run typecheck`（`tsc --noEmit`）
+2. `node scripts/sync-roam-core.mjs --check`：`roam/lib/core/` 是从 `src/shared/` 单向同步过来的 vendored 内核，有漂移就失败
+3. `node scripts/build-roam-assets.mjs --check`：`roam/lib/generated-assets.ts`（内嵌 skill markdown 与工具模板）有漂移就失败
+4. `biome check --error-on-warnings .`
+5. `pi-roam plugin check .`（Pi Roam 插件清单与结构校验）
+
 ```bash
-npm run typecheck
-npm test
-npm run check:mcp
+npm run check            # 上面五步，提交前必须全绿
+npm test                 # 经典 Pi 测试（tests/，node --test）
+npm run test:roam        # Pi Roam 插件逻辑测试（test/*.test.ts）
+npm run test:roam:page   # Pi Roam 页面组件测试（roam/test/dashboard.test.tsx，需要浏览器）
+npm run test:roam:e2e   # 全页面浏览器 E2E（roam/test/full-gui-browser.test.ts，约 40 秒）
+npm run test:roam:all   # test:roam + test:roam:page
+npm run check:mcp        # 真实拉起各逆向 MCP 做 JSON-RPC 握手验证（需要本机装好工具）
+
+# 改了 src/shared/*-core.ts 等被 vendored 的内核，或 skills/、prompts/、extensions/*/tools.json 后：
+npm run sync:roam-core   # 重新生成 roam/lib/core/
+npm run assets:roam     # 重新生成 roam/lib/core/ 与 roam/lib/generated-assets.ts
 ```
+
+说明：
+
+- `test:roam:page` 与 `test:roam:e2e` 会启动真实 Chromium，取 `CHROMIUM_BIN` 指定的浏览器，没设时自动探测本机 Chrome / Chromium（都找不到时按提示 `npx playwright install chromium` 或设置 `CHROMIUM_BIN`）。
+- Pi Roam 侧的测试通过 `@earendil-works/pi-roam/v1/testing/register` 加载，不要用 `node --test` 直接跑 `test/` 与 `roam/test/`。
+- `check:mcp` 不在 `npm run check` 里，因为它依赖本机安装的逆向工具。
+
+### Pi Roam 侧结构
+
+`roam/` 是一个自包含的 Pi Roam 插件文件夹（`package.json` 的 `"chord": { "plugins": ["roam"] }`），Chord 不允许插件脚本 import 文件夹之外的文件，所以它不依赖 `src/`，只通过 `roam/lib/core/`（同步的内核）和 `roam/lib/generated-assets.ts`（生成的资源）拿到共享逻辑：
+
+```text
+roam/
+├── contract.ts           # CyberSessionKind：cyber / gui 两个 thingValue（模式、scope、targets、蜂群状态）、审批 Request、View token
+├── contract.web.ts       # Web 端 sidePart token（Cyber 设置 / Cyber 蜂群）
+├── server.ts             # thingServer：kind 的编辑方法（建区、保存 scope、登记目标、graph* 蜂群操作）
+├── worker.ts             # thingHarness：按模式过滤的工具、prompt、护栏 hooks，以及 MCP 池与蜂群运行时
+├── web.tsx               # 页面入口：thingPage 视图、SessionParts 侧栏、头部按钮、Composer HUD 与 / 补全、审批表单
+├── messages.ts           # zh-Hans / en 文案
+├── lib/                  # 运行时适配（ExecutionEnv 文件层、MCP 池、蜂群、护栏）与 lib/core/、generated-assets.ts
+└── lib/web/              # 页面（Elanor 组件 + 每页一个 .module.css），设计规则见 roam/lib/web/DESIGN.md
+```
+
+入口分三块：
+
+- **Cyber 任务中心**：`workspacePage` 登记的 hub 工作区，同时贡献 Home 主页磁贴、Switch app 里的 `Cyber 任务` 应用和 Coding 侧栏 `New` 下方的 `新建 Cyber 任务` 按钮；页面顶部的表单可以建任务、绑定工作区、写 `scope.json`，并可选立刻启动蜂群。
+- **Cyber 设置** 侧栏（`CyberControlPane`）：模式、范围护栏、目标与执行、证据、逆向工具等控制页，每页一个 tab。
+- **Cyber 蜂群** 侧栏（`CyberSwarmPane`）：双图图谱画板、树、步骤时间线等蜂群展示，和设置分开停靠，图可以单独放在聊天旁边。
 
 ## 本地调试
 

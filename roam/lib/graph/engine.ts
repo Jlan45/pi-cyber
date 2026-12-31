@@ -14,6 +14,10 @@ export interface CyberEngineOptions {
 	leaseGraceMs?: number;
 	retryBackoffMs?: number;
 	wrapUpTurns?: number;
+	/** How long to keep re-issuing a stop the executor has not confirmed (default 3000). */
+	stopGraceMs?: number;
+	/** Interval between stop re-issues while unconfirmed (default 200). */
+	stopRetryMs?: number;
 	logger?: (line: string) => void;
 	sessionFilter?: string;
 }
@@ -26,6 +30,29 @@ type IntentAction = {
 
 const TERMINAL_RUN_STATUSES = new Set(["done", "failed", "timeout", "stopped"]);
 const MAX_JS_TIME = 8.64e15;
+const NO_MODEL_NOTE = "会话未选择模型（no_model）：Planner/Worker 无法调用模型，请先给会话/任务选择模型后再启动蜂群";
+
+/**
+ * The worker host answers {stopped:false} both when the abort could not be delivered and when no turn is live
+ * any more, so the engine cannot tell a missed stop from a finished one; executors on the older void contract are
+ * taken as confirmed.
+ */
+function stopConfirmed(answer: unknown): boolean {
+	if (!answer || typeof answer !== "object") return true;
+	return (answer as { stopped?: unknown }).stopped !== false;
+}
+
+/** The worker host only steers a live turn and answers {ok:false} otherwise; void answers mean delivered. */
+function steerDelivered(answer: unknown): boolean {
+	if (!answer || typeof answer !== "object") return true;
+	return (answer as { ok?: unknown }).ok !== false;
+}
+
+/** One reason to run or halt a worker turn, as decided by `executionGate`. */
+type ExecutionGate =
+	| { kind: "gone" }
+	| { kind: "halt"; action: IntentAction }
+	| { kind: "proceed"; run: RunRow; node: NodeRow; parents: NodeRow[] };
 
 export class CyberGraphEngine {
 	readonly backend: GraphBackend;
@@ -35,6 +62,8 @@ export class CyberGraphEngine {
 	private readonly leaseGraceMs: number;
 	private readonly retryBackoffMs: number;
 	private readonly wrapUpTurns: number;
+	private readonly stopGraceMs: number;
+	private readonly stopRetryMs: number;
 	private readonly logger: ((line: string) => void) | undefined;
 	private readonly sessionFilter: string | undefined;
 
@@ -61,6 +90,8 @@ export class CyberGraphEngine {
 		this.leaseGraceMs = options.leaseGraceMs ?? 30000;
 		this.retryBackoffMs = options.retryBackoffMs ?? 3000;
 		this.wrapUpTurns = options.wrapUpTurns ?? 8;
+		this.stopGraceMs = options.stopGraceMs ?? 3000;
+		this.stopRetryMs = options.stopRetryMs ?? 200;
 		this.logger = options.logger;
 		this.sessionFilter = options.sessionFilter;
 	}
@@ -152,6 +183,75 @@ export class CyberGraphEngine {
 			const timer = setTimeout(finish, ms);
 			signal.addEventListener("abort", onAbort, { once: true });
 		});
+	}
+
+	/**
+	 * Abort the live turn of `conversation` and keep re-issuing the stop every `stopRetryMs` until the executor
+	 * confirms it, the worker loop owning `nodeId` has returned (so its turn ended) or `stopGraceMs` elapses.
+	 * Resolves to whether the stop was confirmed; never throws.
+	 */
+	private async stopConversationAndWait(input: {
+		session: string;
+		conversation: string;
+		runId?: string;
+		nodeId?: string;
+	}): Promise<boolean> {
+		const deadline = Date.now() + this.stopGraceMs;
+		for (;;) {
+			let confirmed = true;
+			try {
+				const answer: unknown = await this.exec.stopConversation({
+					session: input.session,
+					conversation: input.conversation,
+				});
+				confirmed = stopConfirmed(answer);
+			} catch (err) {
+				confirmed = false;
+				this.log(`stopConversation ${input.conversation}: ${String(err)}`);
+			}
+			if (confirmed) return true;
+			if (this.disposed || this.abort.signal.aborted) return false;
+			// A worker loop removes its intent from activeIntents once runOneIntent returns, i.e. its turn has ended.
+			if (input.nodeId && !this.activeIntents.has(input.nodeId)) return true;
+			if (Date.now() >= deadline) return false;
+			await this.sleep(this.stopRetryMs);
+		}
+	}
+
+	/**
+	 * Stop one intent of a running/stopped run: mark it cancelled, wait for its live turn to be aborted, then
+	 * settle it. settleIntent only mutates state === "running" nodes, so an intent the store already moved to a
+	 * terminal state (open/paused ones) or one the worker loop settled itself is left untouched.
+	 */
+	private async abortAndSettleIntent(
+		run: RunRow,
+		node: NodeRow,
+		messages: { control: string; reason: string },
+	): Promise<void> {
+		const res = await this.backend.intentControl({
+			runId: run.id,
+			nodeId: node.id,
+			action: "stop",
+			message: messages.control,
+		});
+		const conversation = res.conversation || node.conversation;
+		if (res.needAbort && conversation) {
+			await this.stopConversationAndWait({
+				session: run.session,
+				conversation,
+				runId: run.id,
+				nodeId: node.id,
+			});
+		}
+		if (this.disposed) return;
+		const settled = await this.backend.settleIntent({
+			runId: run.id,
+			nodeId: node.id,
+			owner: "",
+			outcomeState: "stopped",
+			reason: messages.reason,
+		});
+		if (settled.changed) this.addTriggers(run.id, [node.id]);
 	}
 
 	private notifyVersion(runId: string): number {
@@ -312,19 +412,16 @@ export class CyberGraphEngine {
 				const running = await this.backend.listNodes({ runId, kind: "intent", states: ["running"], limit: 5000 });
 				for (const node of running) {
 					if (node.conversation) {
-						try {
-							await this.exec.stopConversation({ session: run.session, conversation: node.conversation });
-						} catch (err) {
-							this.log(`pause stopConversation ${node.id}: ${String(err)}`);
-						}
+						await this.stopConversationAndWait({
+							session: run.session,
+							conversation: node.conversation,
+							runId,
+							nodeId: node.id,
+						});
 					}
 				}
 				if (run.plannerConversation) {
-					try {
-						await this.exec.stopConversation({ session: run.session, conversation: run.plannerConversation });
-					} catch (err) {
-						this.log(`pause planner stopConversation: ${String(err)}`);
-					}
+					await this.stopConversationAndWait({ session: run.session, conversation: run.plannerConversation });
 				}
 			}
 			this.notifyRun(runId);
@@ -372,44 +469,20 @@ export class CyberGraphEngine {
 			states: ["running", "open", "paused"],
 			limit: 5000,
 		});
-		for (const node of intents) {
-			try {
-				const res = await this.backend.intentControl({
-					runId,
-					nodeId: node.id,
-					action: "stop",
-					message: "任务手动停止",
-				});
-				const conversation = res.conversation || node.conversation;
-				if (res.needAbort && conversation && run) {
-					try {
-						await this.exec.stopConversation({ session: run.session, conversation });
-					} catch (err) {
-						this.log(`stop conversation ${node.id}: ${String(err)}`);
-					}
+		// Each intent settles as soon as its own stop is confirmed; running ones may take up to stopGraceMs.
+		await Promise.all(
+			intents.map(async (node) => {
+				if (!run || this.disposed) return;
+				try {
+					await this.abortAndSettleIntent(run, node, { control: "任务手动停止", reason: "手动停止" });
+				} catch (err) {
+					this.log(`stop intent ${node.id}: ${String(err)}`);
 				}
-				// CAS double-safety: settleIntent only mutates state === "running" nodes.
-				if (!this.disposed) {
-					const settled = await this.backend.settleIntent({
-						runId,
-						nodeId: node.id,
-						owner: "",
-						outcomeState: "stopped",
-						reason: "手动停止",
-					});
-					if (settled.changed) this.addTriggers(runId, [node.id]);
-				}
-			} catch (err) {
-				this.log(`stop intent ${node.id}: ${String(err)}`);
-			}
-		}
+			}),
+		);
 		const plannerConv = run?.plannerConversation ?? before?.plannerConversation ?? "";
 		if (plannerConv && run) {
-			try {
-				await this.exec.stopConversation({ session: run.session, conversation: plannerConv });
-			} catch (err) {
-				this.log(`stop planner conversation: ${String(err)}`);
-			}
+			await this.stopConversationAndWait({ session: run.session, conversation: plannerConv });
 		}
 		this.notifyRun(runId);
 		return { status: "stopped" };
@@ -433,14 +506,17 @@ export class CyberGraphEngine {
 		const run = await this.backend.getRun({ runId });
 
 		if (res.needAbort && res.conversation && run) {
-			try {
-				await this.exec.stopConversation({ session: run.session, conversation: res.conversation });
-			} catch (err) {
-				this.log(`controlIntent stopConversation ${intentId}: ${String(err)}`);
-			}
+			await this.stopConversationAndWait({
+				session: run.session,
+				conversation: res.conversation,
+				runId,
+				nodeId: intentId,
+			});
 		}
 
 		if (action === "pause" || action === "stop") {
+			// Fallback for a worker loop that never observes the control flag: armed only once the stop has been
+			// confirmed (or stopGraceMs passed), so a live turn normally settles itself with its own lastText first.
 			const delay = Math.max(50, Math.min(500, this.reconcileMs * 2));
 			const timer = setTimeout(() => {
 				this.extraTimers.delete(timer);
@@ -464,22 +540,46 @@ export class CyberGraphEngine {
 			this.extraTimers.add(timer);
 		}
 
+		let steered: boolean | undefined;
 		if (action === "steer" && message && run) {
 			let conversation = res.conversation;
 			if (!conversation) {
 				const detail = await this.backend.nodeDetail({ runId, nodeId: intentId });
 				conversation = detail.node?.conversation ?? "";
 			}
+			let delivered = false;
 			if (conversation) {
 				try {
-					await this.exec.steer({
+					const answer: unknown = await this.exec.steer({
 						session: run.session,
 						conversation,
 						text: message,
 						requestId: crypto.randomUUID(),
 					});
+					delivered = steerDelivered(answer);
 				} catch (err) {
 					this.log(`steer ${intentId}: ${String(err)}`);
+				}
+			}
+			steered = delivered;
+			if (!delivered && !this.disposed) {
+				// The worker host only steers a live turn. The note is on the node's trace regardless (intentControl
+				// recorded it) and the worker re-reads user steps before every turn, so it is not lost; tell the operator
+				// it was not read by the running turn instead of silently dropping it.
+				try {
+					await this.backend.appendActivity({
+						runId,
+						node: intentId,
+						...(conversation ? { conversation } : {}),
+						worker: "user",
+						kind: "text",
+						isError: true,
+						summary:
+							"纠偏未送达当前 turn（会话没有正在执行的回复）；已记录在意图步骤中，将在该意图下一次 turn 前纳入",
+						detail: message,
+					});
+				} catch (err) {
+					this.log(`steer activity ${intentId}: ${String(err)}`);
 				}
 			}
 		}
@@ -495,7 +595,7 @@ export class CyberGraphEngine {
 		}
 
 		this.notifyRun(runId);
-		return { ...res };
+		return { ...res, ...(steered !== undefined ? { steerDelivered: steered } : {}) };
 	}
 
 	async addManualIntent(input: {
@@ -554,12 +654,29 @@ export class CyberGraphEngine {
 		return this.backend.setTodoStatus(input);
 	}
 
+	/** Runs whose session subagent rows were archived already (once a run is over). */
+	private readonly archivedRuns = new Set<string>();
+
+	/** Archives the run's subagent rows (planner and workers) once it is over; a resumed run registers them again. */
+	private async archiveRunRows(run: RunRow): Promise<void> {
+		if (!TERMINAL_RUN_STATUSES.has(run.status) || this.archivedRuns.has(run.id)) return;
+		this.archivedRuns.add(run.id);
+		try {
+			await this.exec.archiveRun({ session: run.session, runId: run.id });
+		} catch {
+			// The rows stay; nothing else depends on it.
+		}
+	}
+
 	private async workerLoop(runId: string, slotIndex: number): Promise<void> {
 		const slotName = `work#${slotIndex}`;
 		while (!this.signal().aborted) {
 			try {
 				const run = await this.backend.getRun({ runId });
-				if (!run || TERMINAL_RUN_STATUSES.has(run.status)) return;
+				if (!run || TERMINAL_RUN_STATUSES.has(run.status)) {
+					if (run) await this.archiveRunRows(run);
+					return;
+				}
 				if (run.paused || run.status !== "running") {
 					await this.waitForWake(runId, Math.min(this.reconcileMs, 1000));
 					continue;
@@ -621,40 +738,147 @@ export class CyberGraphEngine {
 		}
 	}
 
+	/**
+	 * Decide whether a claimed intent may run a turn now. Re-reads the run and the node so a pause/stop/drain that
+	 * landed while the worker was opening the conversation or sleeping before a retry is honoured before anything
+	 * is submitted. `notYetSubmitted` marks the gate before the first turn: an intent claimed just before a drain
+	 * was dispatched by nobody, so it is stopped like the open intents the drain archives rather than returned to a
+	 * queue that is not claimed from while draining.
+	 */
+	private async executionGate(input: {
+		runId: string;
+		nodeId: string;
+		attempts: number;
+		fallback: NodeRow;
+		notYetSubmitted: boolean;
+	}): Promise<ExecutionGate> {
+		const [run, detail] = await Promise.all([
+			this.backend.getRun({ runId: input.runId }),
+			this.backend.nodeDetail({ runId: input.runId, nodeId: input.nodeId }),
+		]);
+		const node = detail.node ?? input.fallback;
+		if (!run || node.state !== "running" || node.attempts !== input.attempts) return { kind: "gone" };
+
+		// Draining stops what is still queued (the drain handler archives open intents); an intent already claimed
+		// goes on to its turn, so the drain finishes with the work under way instead of never being claimed again.
+		const draining = false;
+		if (
+			run.status === "stopped" ||
+			run.status === "done" ||
+			run.status === "failed" ||
+			run.status === "timeout" ||
+			node.control === "cancel" ||
+			draining
+		) {
+			return {
+				kind: "halt",
+				action: {
+					outcomeState: "stopped",
+					lastText: "",
+					reason: draining
+						? "排空停止：意图尚未提交即被排空（可手动重跑）"
+						: run.status === "done"
+							? "目标已达成（prove_goal），任务完成取消剩余在跑意图"
+							: "任务/意图被终止",
+				},
+			};
+		}
+		if (run.paused || run.status === "paused" || node.control === "pause" || run.status !== "running") {
+			return { kind: "halt", action: { outcomeState: "open", lastText: "", reason: "任务或意图暂停退回队列" } };
+		}
+		return { kind: "proceed", run, node, parents: detail.parents };
+	}
+
+	/**
+	 * User steer notes recorded on the node's trace after `afterSeq` (the store appends one per steer), formatted
+	 * for a worker prompt. Best effort: a trace read failure yields no notes.
+	 */
+	private async readSteerNotes(
+		runId: string,
+		nodeId: string,
+		afterSeq: number,
+	): Promise<{ text: string; lastSeq: number }> {
+		try {
+			const tr = await this.backend.getTrace({ runId, node: nodeId, limit: 2000 });
+			const notes = tr.steps.filter((st) => st.kind === "user" && st.summary.trim() && st.seq > afterSeq);
+			const recent = notes.slice(-3);
+			if (recent.length === 0) return { text: "", lastSeq: afterSeq };
+			return {
+				text: `\n【人工补充/纠偏要点（请纳入本次执行）】\n${recent.map((u) => `- ${u.summary}`).join("\n")}\n`,
+				lastSeq: recent[recent.length - 1]?.seq ?? afterSeq,
+			};
+		} catch {
+			// Best-effort steer context
+			return { text: "", lastSeq: afterSeq };
+		}
+	}
+
+	/** Fail the run like the planner path does: a conversation without a model can never answer. */
+	private async failRunNoModel(runId: string): Promise<void> {
+		if (this.disposed || this.abort.signal.aborted) return;
+		try {
+			await this.backend.updateRun({
+				runId,
+				patch: { status: "failed", completedAt: Date.now(), note: NO_MODEL_NOTE },
+			});
+		} catch (err) {
+			this.log(`failRunNoModel ${runId}: ${String(err)}`);
+		}
+		this.notifyRun(runId);
+	}
+
+	/**
+	 * claimNext counted the attempt that was just returned to open. No store method restores `attempts` on an
+	 * open node, so the intent is requeued the way a manual retry does (attempts reset to 0, conversation kept);
+	 * an attempts patch on settleIntent would be the precise fix.
+	 */
+	private async refundAttempt(runId: string, nodeId: string): Promise<void> {
+		try {
+			const res = await this.backend.intentControl({ runId, nodeId, action: "retry" });
+			if (!res.ok) this.log(`refund attempt ${nodeId}: ${res.message}`);
+		} catch (err) {
+			this.log(`refund attempt ${nodeId}: ${String(err)}`);
+		}
+	}
+
 	private async runOneIntent(runId: string, slotName: string, claimed: NodeRow): Promise<void> {
 		let finalAction: IntentAction | null = null;
 		let conversation = claimed.conversation || "";
 		let leaseTimer: ReturnType<typeof setInterval> | null = null;
 		let leaseMs = 0;
 		const claimedAttempts = claimed.attempts;
+		// Set when the attempt must not count (no_model): the intent is returned to open and requeued afterwards.
+		let refundAttempt = false;
 
 		try {
-			const initialRun = await this.backend.getRun({ runId });
-			const initialDetail = await this.backend.nodeDetail({ runId, nodeId: claimed.id });
-			const freshNode = initialDetail.node;
-			if (!initialRun || !freshNode || freshNode.state !== "running" || freshNode.attempts !== claimedAttempts)
-				return;
-			if (initialRun.status !== "running" && !initialRun.paused) {
-				finalAction = { outcomeState: "stopped", lastText: "", reason: "任务已结束" };
-			} else if (initialRun.paused || initialRun.status === "paused") {
-				finalAction = { outcomeState: "open", lastText: "", reason: "任务暂停" };
-			}
-
-			if (!finalAction) {
+			const first = await this.executionGate({
+				runId,
+				nodeId: claimed.id,
+				attempts: claimedAttempts,
+				fallback: claimed,
+				notYetSubmitted: true,
+			});
+			if (first.kind === "gone") return;
+			if (first.kind === "halt") {
+				finalAction = first.action;
+			} else {
+				const initialRun = first.run;
+				const freshNode = first.node;
 				leaseMs = (initialRun.intentTimeoutSeconds + 30) * 1000 + this.leaseGraceMs;
 				const refs = await this.backend.resolveAssetRefs({ runId, refs: freshNode.assetIds });
 				const instructions = buildWorkerInstructions({
 					run: initialRun,
 					intent: freshNode,
 					assets: refs.assets,
-					parentFacts: initialDetail.parents,
-					scopeText: formatScopeForPrompt(initialRun.scope),
+					parentFacts: first.parents,
+					scopeText: formatScopeForPrompt(initialRun.scope, initialRun.mode),
 				});
 
 				const opened = await this.exec.openConversation({
 					session: initialRun.session,
 					runId,
 					nodeId: freshNode.id,
+					intentNum: freshNode.num,
 					role: "worker",
 					instructions,
 					maxTurns: initialRun.maxTurns,
@@ -683,59 +907,41 @@ export class CyberGraphEngine {
 					freshNode.attempts > 1
 						? "【续跑】这条意图此前已尝试过（可能因暂停、故障或超时重新调度），请利用当前会话已有上下文接着推进，不要从零重复已做过的操作。\n"
 						: "";
-				let steerNotes = "";
-				if (freshNode.steers > 0) {
-					try {
-						const tr = await this.backend.getTrace({ runId, node: freshNode.id, limit: 2000 });
-						const userNotes = tr.steps.filter((st) => st.kind === "user" && st.summary.trim()).slice(-3);
-						if (userNotes.length > 0) {
-							steerNotes = `\n【人工补充/纠偏要点（请纳入本次执行）】\n${userNotes.map((u) => `- ${u.summary}`).join("\n")}\n`;
-						}
-					} catch {
-						// Best-effort steer context
-					}
-				}
-				const initialPrompt = `${resumePrefix}${steerNotes}开始执行你的意图 #${freshNode.num}：${freshNode.summary}\n（总目标：${initialRun.goal}）。聚焦这一条意图，完成写回后调用 cyber_graph_submit_outcome 交代结局并汇报。`;
+				const initialPrompt = `${resumePrefix}开始执行你的意图 #${freshNode.num}：${freshNode.summary}\n（总目标：${initialRun.goal}）。聚焦这一条意图，完成写回后调用 cyber_graph_submit_outcome 交代结局并汇报。`;
 				let lastReason = "";
+				// Highest user-step seq already folded into a prompt; notes that arrive later are added to the next turn.
+				let steerSeq = 0;
 
 				for (let retry = 0; retry <= initialRun.maxRetries; retry++) {
 					if (this.signal().aborted) return;
-					const curRun = await this.backend.getRun({ runId });
-					const curDetail = await this.backend.nodeDetail({ runId, nodeId: freshNode.id });
-					const curNode = curDetail.node ?? freshNode;
-					if (!curRun || curNode.state !== "running" || curNode.attempts !== claimedAttempts) return;
-
-					if (
-						curRun.status === "stopped" ||
-						curRun.status === "done" ||
-						curRun.status === "failed" ||
-						curRun.status === "timeout" ||
-						curNode.control === "cancel"
-					) {
-						finalAction = {
-							outcomeState: "stopped",
-							lastText: "",
-							reason:
-								curRun.status === "done"
-									? "目标已达成（prove_goal），任务完成取消剩余在跑意图"
-									: "任务/意图被终止",
-						};
+					// Gates every turn: the first one (openConversation may have waited seconds, during which the
+					// intent could have been paused/stopped or the run drained) and each retry after the backoff sleep.
+					const gate = await this.executionGate({
+						runId,
+						nodeId: freshNode.id,
+						attempts: claimedAttempts,
+						fallback: freshNode,
+						notYetSubmitted: retry === 0,
+					});
+					if (gate.kind === "gone") return;
+					if (gate.kind === "halt") {
+						finalAction = gate.action;
 						break;
 					}
-					if (
-						curRun.paused ||
-						curRun.status === "paused" ||
-						curNode.control === "pause" ||
-						curRun.status !== "running"
-					) {
-						finalAction = { outcomeState: "open", lastText: "", reason: "任务或意图暂停退回队列" };
-						break;
-					}
+					const curRun = gate.run;
+					const curNode = gate.node;
 
-					const prompt =
+					let prompt =
 						retry === 0
 							? initialPrompt
 							: `上一次尝试因外部错误中断（${lastReason}），请基于当前已有上下文继续完成你的意图；已写回的不要重复写，完成后调用 cyber_graph_submit_outcome。`;
+					// Steers that arrived since the previous turn (or that the executor could not deliver because
+					// no turn was live) are folded into this prompt instead of being lost.
+					if (curNode.steers > 0) {
+						const steer = await this.readSteerNotes(runId, freshNode.id, steerSeq);
+						steerSeq = steer.lastSeq;
+						prompt = `${steer.text}${prompt}`;
+					}
 					let turn: SessionTurnResult;
 					try {
 						turn = await this.exec.runTurn({
@@ -791,6 +997,20 @@ export class CyberGraphEngine {
 					}
 					if (afterRun.paused || afterRun.status === "paused" || afterNode.control === "pause") {
 						finalAction = { outcomeState: "open", lastText: turn.text, reason: "任务或意图暂停退回队列" };
+						break;
+					}
+
+					if (/^no_model\b/i.test(turn.reason)) {
+						// A conversation with no model can never answer: retrying would burn attempts for nothing.
+						// Give this attempt back, return the intent to the queue and fail the run like the planner
+						// path does; every worker loop of the run stops on the terminal status.
+						refundAttempt = true;
+						finalAction = {
+							outcomeState: "open",
+							lastText: "",
+							reason: "会话未选择模型（no_model），意图退回队列且不计入本次尝试",
+						};
+						await this.failRunNoModel(runId);
 						break;
 					}
 
@@ -921,6 +1141,7 @@ export class CyberGraphEngine {
 							...(range.endSeq !== undefined ? { traceEndSeq: range.endSeq } : {}),
 						});
 						if (settled.changed) {
+							if (refundAttempt && settled.node?.state === "open") await this.refundAttempt(runId, claimed.id);
 							this.addTriggers(runId, [claimed.id]);
 							this.notifyRun(runId);
 						}
@@ -942,35 +1163,16 @@ export class CyberGraphEngine {
 			states: ["running", "open"],
 			limit: 5000,
 		});
-		for (const node of active) {
-			try {
-				const res = await this.backend.intentControl({
-					runId: run.id,
-					nodeId: node.id,
-					action: "stop",
-					message: "目标达成取消",
-				});
-				const conversation = res.conversation || node.conversation;
-				if (conversation && (res.needAbort || node.state === "running")) {
-					try {
-						await this.exec.stopConversation({ session: run.session, conversation });
-					} catch (err) {
-						this.log(`goal_met stopConversation ${node.id}: ${String(err)}`);
-					}
+		await Promise.all(
+			active.map(async (node) => {
+				if (this.disposed || this.abort.signal.aborted) return;
+				try {
+					await this.abortAndSettleIntent(run, node, { control: "目标达成取消", reason: "目标达成" });
+				} catch (err) {
+					this.log(`goal_met cancel intent ${node.id}: ${String(err)}`);
 				}
-				if (!this.disposed && !this.abort.signal.aborted) {
-					await this.backend.settleIntent({
-						runId: run.id,
-						nodeId: node.id,
-						owner: "",
-						outcomeState: "stopped",
-						reason: "目标达成",
-					});
-				}
-			} catch (err) {
-				this.log(`goal_met cancel intent ${node.id}: ${String(err)}`);
-			}
-		}
+			}),
+		);
 		this.notifyRun(run.id);
 	}
 
@@ -997,7 +1199,10 @@ export class CyberGraphEngine {
 				const drainedTriggers = this.drainTriggers(runId);
 
 				let run = await this.backend.getRun({ runId });
-				if (!run || TERMINAL_RUN_STATUSES.has(run.status)) return;
+				if (!run || TERMINAL_RUN_STATUSES.has(run.status)) {
+					if (run) await this.archiveRunRows(run);
+					return;
+				}
 				if (run.paused || run.status !== "running" || run.draining) continue;
 
 				let overview = await this.backend.overview({ runId, triggerIds: drainedTriggers });
@@ -1048,7 +1253,7 @@ export class CyberGraphEngine {
 
 				const instructions = buildPlannerInstructions({
 					run,
-					scopeText: formatScopeForPrompt(run.scope),
+					scopeText: formatScopeForPrompt(run.scope, run.mode),
 				});
 				const opened = await this.exec.openConversation({
 					session: run.session,
@@ -1129,7 +1334,7 @@ export class CyberGraphEngine {
 							patch: {
 								status: "failed",
 								completedAt: Date.now(),
-								note: "会话未选择模型（no_model）：Planner/Worker 无法调用模型，请先给会话/任务选择模型后再启动蜂群",
+								note: NO_MODEL_NOTE,
 							},
 						});
 						this.notifyRun(runId);

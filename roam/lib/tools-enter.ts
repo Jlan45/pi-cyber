@@ -2,9 +2,39 @@ import type { SessionObjects } from "@earendil-works/pi-roam/v1/worker/harness";
 import { Type } from "typebox";
 import type { CyberHeld } from "./cyber-access.ts";
 import { ensureCyberThing, nearestCyber, readCyberState, withCyberEdit } from "./cyber-access.ts";
-import { CYBER_MODES_LABEL, formatWorkspaceSummary } from "./prompt-text.ts";
+import { CYBER_MODES_LABEL, formatWorkspaceSummary, type SessionLocationOutcome } from "./prompt-text.ts";
 import { cyberDirectTool, requireEnv, textReply } from "./tool-kit.ts";
 import { deployModeSkill, ensureEngagementWorkspace } from "./workspace-env.ts";
+
+/** The part of the session configure tool's reply (`pi__sessions__session__configure`) that cyber_enter reads. */
+export interface SessionConfigureReply {
+	isError?: boolean;
+	output?: Array<{ text?: string }>;
+	structuredOutput?: { location?: { folder?: string } | null } | null;
+}
+
+/**
+ * Turns the configure reply into what the enter reply says about the session's working folder: `moved` with the folder
+ * the tool reports (not the folder asked for, which the host may place elsewhere), `failed` with the tool's refusal, or
+ * `unconfirmed` when it answered without a location.
+ */
+export function sessionLocationOutcome(reply: unknown): SessionLocationOutcome {
+	const loc = (reply ?? {}) as SessionConfigureReply;
+	if (loc.isError) {
+		return { status: "failed", reason: loc.output?.[0]?.text ?? "权限或位置限制" };
+	}
+	let folder = loc.structuredOutput?.location?.folder;
+	if (!folder) {
+		// Older hosts answer with the settings as JSON text only.
+		try {
+			const parsed = JSON.parse(loc.output?.[0]?.text ?? "") as { location?: { folder?: string } | null } | null;
+			folder = parsed?.location?.folder;
+		} catch {
+			folder = undefined;
+		}
+	}
+	return folder ? { status: "moved", folder } : { status: "unconfirmed" };
+}
 
 export function makeCyberEnterTool(objects: SessionObjects, things: readonly CyberHeld[]) {
 	return cyberDirectTool({
@@ -21,7 +51,10 @@ export function makeCyberEnterTool(objects: SessionObjects, things: readonly Cyb
 			),
 			workspace_dir: Type.Optional(Type.String({ description: "绑定既有 Cyber 工作区目录的绝对路径" })),
 			workspace_root: Type.Optional(
-				Type.String({ description: "新建工作区的父目录，默认会话机器上的 ~/cyber-workspaces" }),
+				Type.String({
+					description:
+						"新建工作区的父目录。留空时依次取会话机器上的 PI_CYBER_ROOT、~/.pi/agent/pi-cyber/settings.json 的 workspaceRoot、~/cyber-workspaces",
+				}),
 			),
 		}),
 		run: async (args, api, context) => {
@@ -70,25 +103,25 @@ export function makeCyberEnterTool(objects: SessionObjects, things: readonly Cyb
 				);
 			}
 			// Move the session's working folder to the engagement directory on the same machine so relative
-			// commands, files and project skills (.pi/skills) resolve inside the workspace.
-			const loc = (await api.executeTool(
+			// commands, files and project skills (.pi/skills) resolve inside the workspace. The reply says whether that
+			// took effect, and the summary names the same workspace path the prompt section names either way.
+			const loc = await api.executeTool(
 				"pi__sessions__session__configure",
 				{ location: { folder: ensured.workspaceDir } },
 				context,
 				{ key: "cyber-enter-location", progress: false },
-			)) as { isError?: boolean; output?: Array<{ text?: string }> };
-			const locWarning = loc?.isError
-				? `\n注意：自动切换会话目录未生效（${loc.output?.[0]?.text ?? "权限或位置限制"}），命令请显式使用工作区路径 ${ensured.workspaceDir}。`
-				: "";
+			);
+			const location = sessionLocationOutcome(loc);
 
 			const label = CYBER_MODES_LABEL[args.mode];
-			const summary = formatWorkspaceSummary(ensured, label);
-			return textReply(summary + locWarning, {
+			const summary = formatWorkspaceSummary(ensured, label, location);
+			return textReply(summary, {
 				mode: args.mode,
 				workspaceDir: ensured.workspaceDir,
 				engagementName: ensured.engagementName,
 				created: ensured.created,
 				target: ensured.target ? { name: ensured.target.name, path: ensured.target.path } : null,
+				sessionLocation: location,
 			});
 		},
 	});

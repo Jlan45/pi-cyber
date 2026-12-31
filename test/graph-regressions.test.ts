@@ -54,6 +54,8 @@ function makeScriptedExec(handler: (input: { role?: string; text: string; conver
 		},
 		steer: async () => {},
 		stopConversation: async () => {},
+		archiveRun: async () => {},
+		archiveIntent: async () => {},
 	};
 	const plannerConvs = new Set<string>();
 	const origOpen = exec.openConversation;

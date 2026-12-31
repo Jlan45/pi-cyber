@@ -93,6 +93,13 @@ rl.on("line", (line) => {
 		fauxAssistantMessage([fauxToolCall("reverse_tool", { action: "start", name: "tiny-test" })], { stopReason: "toolUse" }),
 		fauxAssistantMessage([fauxText("Started or failed as reported.")]),
 	]);
+	// The custom MCP start asks the session's person first (CyberBashApproval, covered in guard-hardening.test.ts);
+	// this end-to-end run pre-approves the entry by configuration instead of parking on the question.
+	process.env.PI_CYBER_PREAPPROVED_MCP = "tiny-test";
+	h.respond([
+		fauxAssistantMessage([fauxToolCall("reverse_tool", { action: "start", name: "tiny-test" })], { stopReason: "toolUse" }),
+		fauxAssistantMessage([fauxText("Started or failed as reported.")]),
+	]);
 	const r2 = await h.ask("Start tiny MCP", context);
 	assert.equal(r2.status, "done");
 	const startOut = h.results().map((r) => r.text).join("\n");

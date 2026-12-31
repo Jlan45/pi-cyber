@@ -1,6 +1,6 @@
 // AUTO-SYNCED from src/shared by scripts/sync-roam-core.mjs — edit the canonical source and re-run `npm run sync:roam-core`.
 
-import { isIPv6 } from "node:net";
+import { isIP, isIPv6 } from "node:net";
 
 /**
  * Pure scope model, matching, command target extraction, and prompt formatting.
@@ -289,10 +289,67 @@ function isFileLike(host: string): boolean {
 }
 
 /**
+ * inet_aton part: hex (`0xc0`), octal (`0300`, leading zero) or decimal. Anything else is not a number.
+ */
+function parseAtonPart(part: string): number | null {
+  if (/^0[xX][0-9a-fA-F]{1,8}$/.test(part)) return Number.parseInt(part.slice(2), 16);
+  if (/^\d+$/.test(part)) {
+    if (part.length > 1 && part.startsWith("0")) {
+      return /^[0-7]+$/.test(part) ? Number.parseInt(part, 8) : null;
+    }
+    return Number(part);
+  }
+  return null;
+}
+
+/**
+ * Normalises the alternative IPv4 spellings tools such as curl, nmap and browsers accept: a single 32-bit
+ * integer (`3232235781`, `0xc0a80105`), and dotted forms whose parts are hex or octal (`0xc0.0xa8.1.5`,
+ * `0300.0250.0001.0005`), including the short 2- and 3-part forms. Returns dotted-quad text, or null when the
+ * token is not such a spelling. A bare single number below 2^24 is not an address in practice (it is a port,
+ * pid, count or limit), so only values with a non-zero first octet count.
+ */
+function normaliseIpv4Aton(token: string): string | null {
+  const parts = token.split(".");
+  if (parts.length === 0 || parts.length > 4) return null;
+  const nums: number[] = [];
+  let exotic = false;
+  for (const part of parts) {
+    const n = parseAtonPart(part);
+    if (n === null) return null;
+    if (/^0[xX]/.test(part) || (part.length > 1 && part.startsWith("0"))) exotic = true;
+    nums.push(n);
+  }
+  // Plain dotted-decimal addresses (4 parts) go through the ordinary IPv4 path; plain 2-3 part
+  // decimals are versions and ranges, not addresses.
+  if (!exotic && parts.length !== 1) return null;
+
+  let value: number;
+  if (nums.length === 1) {
+    value = nums[0]!;
+  } else {
+    const lastBytes = 5 - nums.length;
+    const lastMax = 256 ** lastBytes;
+    value = 0;
+    for (let i = 0; i < nums.length - 1; i += 1) {
+      if (nums[i]! > 255) return null;
+      value = value * 256 + nums[i]!;
+    }
+    const last = nums[nums.length - 1]!;
+    if (last >= lastMax) return null;
+    value = value * lastMax + last;
+  }
+  if (value < 2 ** 24 || value > 0xffffffff || !Number.isInteger(value)) return null;
+  const dotted = [value >>> 24, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff].join(".");
+  return isIP(dotted) === 4 ? dotted : null;
+}
+
+/**
  * Best-effort extraction of network targets from a shell command for scope guardrails.
- * Returns hostnames, IPv4/IPv6 addresses, CIDR blocks (as `a.b.c.d/n`) and both ends of IPv4 ranges
- * (`a.b.c.d-e`). Loopback and file-looking tokens are skipped. Shell variables and command
- * substitution cannot be resolved and are not seen.
+ * Returns hostnames, IPv4/IPv6 addresses (dotted-decimal and the integer/hex/octal spellings), CIDR blocks
+ * (as `a.b.c.d/n`) and both ends of IPv4 ranges (`a.b.c.d-e`). Loopback and file-looking tokens are
+ * skipped. Shell variables and command substitution cannot be resolved: they yield no host here, and
+ * `analyzeCommandTargets` reports such a command as unverifiable instead.
  */
 export function extractHostsFromCommand(command: string): string[] {
   const found = new Set<string>();
@@ -301,6 +358,7 @@ export function extractHostsFromCommand(command: string): string[] {
     if (h && !isLoopback(h)) found.add(h);
   };
   let rest = command;
+  let targetTools: string[] | undefined;
   const mask = (re: RegExp, onMatch: (m: RegExpMatchArray) => void) => {
     rest = rest.replace(re, (...args) => {
       const m = args.slice(0, -2) as unknown as RegExpMatchArray;
@@ -337,6 +395,21 @@ export function extractHostsFromCommand(command: string): string[] {
     if (isIPv6(m[1]!)) add(m[1]!);
   });
 
+  // Integer / hex / octal IPv4 spellings (`0xc0a80105`, `3232235781`, `0xc0.0xa8.0x1.0x5`). Only normalised
+  // tokens are masked out; plain dotted-decimal addresses stay for the ordinary IPv4 path below.
+  const atonRe = /(?<![\w.@:\/-])((?:0[xX][0-9a-fA-F]+|\d+)(?:\.(?:0[xX][0-9a-fA-F]+|\d+)){0,3})(?![\w-])/g;
+  rest = rest.replace(atonRe, (whole: string, token: string) => {
+    if (/^\d+$/.test(token)) {
+      // A bare decimal integer is only an address when a target-taking tool is on the line.
+      targetTools ??= shellInvocations(command).map((inv) => inv.binary);
+      if (!targetTools.some((b) => NETWORK_TARGET_TOOLS.has(b))) return whole;
+    }
+    const dotted = normaliseIpv4Aton(token);
+    if (!dotted) return whole;
+    add(dotted);
+    return " ".repeat(whole.length);
+  });
+
   // Plain IPv4 and hostnames. Tokens preceded by `/` are paths (evidence/scan.nmap), not hosts.
   const hostRe =
     /(?<![\w.\/-])((?:\d{1,3}\.){3}\d{1,3}|(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(?::\d+)?(?![\w-])(?!\.[a-zA-Z0-9])/g;
@@ -350,6 +423,525 @@ export function extractHostsFromCommand(command: string): string[] {
   }
 
   return [...found];
+}
+
+// ---- Shell structure (segments, wrappers, interpreters) for the unverifiable-target check ----
+
+interface ShellToken {
+  type: "word" | "op";
+  value: string;
+}
+
+/**
+ * Splits a shell command into words (quotes and backslash escapes removed) and operator tokens
+ * (`|`, `;`, `&`, `&&`, `||`, `(`, `)`, newlines). Operators inside quotes are literal.
+ */
+function tokenizeShell(command: string): ShellToken[] {
+  const tokens: ShellToken[] = [];
+  let current = "";
+  let inToken = false;
+  let quote: "'" | '"' | null = null;
+  const pushWord = () => {
+    if (inToken) {
+      tokens.push({ type: "word", value: current });
+      current = "";
+      inToken = false;
+    }
+  };
+
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else current += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else if (ch === "\\" && i + 1 < command.length) current += command[++i]!;
+      else current += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < command.length) {
+      current += command[i + 1]!;
+      i += 1;
+      inToken = true;
+      continue;
+    }
+    if (/[|;&()\n\r]/.test(ch)) {
+      pushWord();
+      let op = ch;
+      if ((ch === "&" || ch === "|") && command[i + 1] === ch) {
+        op = ch + ch;
+        i += 1;
+      }
+      tokens.push({ type: "op", value: op });
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      pushWord();
+      continue;
+    }
+    current += ch;
+    inToken = true;
+  }
+  pushWord();
+  return tokens;
+}
+
+/** Commands that only run another command given later in the same segment. */
+export const COMMAND_WRAPPERS = new Set([
+  "env",
+  "xargs",
+  "time",
+  "nice",
+  "nohup",
+  "sudo",
+  "doas",
+  "command",
+  "exec",
+  "builtin",
+  "timeout",
+  "stdbuf",
+  "ionice",
+  "chrt",
+  "taskset",
+  "setsid",
+  "watch",
+  "strace",
+  "ltrace",
+  "parallel",
+]);
+
+/** Interpreters: whatever they run is only visible inside their code or script file. */
+export const SCRIPT_INTERPRETERS = new Set([
+  "sh",
+  "bash",
+  "zsh",
+  "dash",
+  "ksh",
+  "fish",
+  "csh",
+  "tcsh",
+  "python",
+  "python2",
+  "python3",
+  "python3.10",
+  "python3.11",
+  "python3.12",
+  "python3.13",
+  "perl",
+  "ruby",
+  "node",
+  "nodejs",
+  "php",
+  "pwsh",
+  "powershell",
+  "lua",
+  "luajit",
+  "tclsh",
+  "expect",
+  "osascript",
+  "Rscript",
+]);
+
+/** Interpreter flags whose next argument is code (`sh -c`, `python3 -c`, `perl -e`, `node -e`, `php -r`). */
+const CODE_FLAGS = new Set(["-c", "-e", "-r", "-Command", "-command", "-Enc", "-enc", "-EncodedCommand"]);
+
+/**
+ * Tools that cannot reach the network by themselves. A command made only of these is left alone by the
+ * unverifiable-target check even when it uses variables or files.
+ */
+const SAFE_LOCAL_BINS = new Set([
+  "ls",
+  "cat",
+  "echo",
+  "printf",
+  "cd",
+  "pwd",
+  "grep",
+  "egrep",
+  "fgrep",
+  "rg",
+  "sed",
+  "awk",
+  "gawk",
+  "sort",
+  "uniq",
+  "head",
+  "tail",
+  "wc",
+  "cut",
+  "tr",
+  "tee",
+  "mkdir",
+  "cp",
+  "mv",
+  "rm",
+  "ln",
+  "touch",
+  "chmod",
+  "chown",
+  "stat",
+  "file",
+  "strings",
+  "readelf",
+  "objdump",
+  "nm",
+  "otool",
+  "nm-classic",
+  "rabin2",
+  "rizin",
+  "sha256sum",
+  "shasum",
+  "sha1sum",
+  "md5sum",
+  "hexdump",
+  "xxd",
+  "diff",
+  "patch",
+  "which",
+  "whereis",
+  "type",
+  "export",
+  "unset",
+  "set",
+  "local",
+  "true",
+  "false",
+  "test",
+  "[",
+  "basename",
+  "dirname",
+  "date",
+  "sleep",
+  "find",
+  "jq",
+  "tree",
+  "du",
+  "df",
+  "uname",
+  "whoami",
+  "id",
+  "hostname",
+  "ps",
+  "kill",
+  "pkill",
+  "pgrep",
+  "clear",
+  "seq",
+  "paste",
+  "column",
+  "nl",
+  "base64",
+  "iconv",
+  "fold",
+  "fmt",
+  "rev",
+  "comm",
+  "join",
+  "split",
+  "gzip",
+  "gunzip",
+  "zcat",
+  "tar",
+  "unzip",
+  "zip",
+  "bzip2",
+  "xz",
+  "less",
+  "more",
+  "man",
+  // Package managers read dependency lists; those files are not targets.
+  "pip",
+  "pip3",
+  "pipx",
+  "uv",
+  "poetry",
+  "npm",
+  "pnpm",
+  "yarn",
+  "gem",
+  "brew",
+  "apt",
+  "apt-get",
+]);
+
+/**
+ * Tools whose bare numeric argument can be a target in its 32-bit integer spelling (`nmap 3232235781`).
+ * A bare decimal integer elsewhere (a timestamp, a size, a limit) is not treated as an address.
+ */
+const NETWORK_TARGET_TOOLS = new Set([
+  "nmap",
+  "curl",
+  "wget",
+  "nc",
+  "ncat",
+  "netcat",
+  "ping",
+  "ping6",
+  "telnet",
+  "ssh",
+  "scp",
+  "sftp",
+  "rsync",
+  "dig",
+  "nslookup",
+  "host",
+  "whois",
+  "traceroute",
+  "tracepath",
+  "mtr",
+  "gobuster",
+  "ffuf",
+  "dirb",
+  "dirsearch",
+  "nikto",
+  "nuclei",
+  "sqlmap",
+  "hydra",
+  "masscan",
+  "zmap",
+  "httpx",
+  "http",
+  "wpscan",
+  "wfuzz",
+  "whatweb",
+  "openssl",
+  "socat",
+  "smbclient",
+  "rpcclient",
+  "snmpwalk",
+  "arp-scan",
+  "arp",
+  "ftp",
+  "tftp",
+]);
+
+/** `find` spellings that run another command. */
+const FIND_EXEC_FLAGS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
+
+const MAX_UNWRAP_DEPTH = 6;
+
+export interface ShellInvocation {
+  /** Basename of the command that runs, lowercased. */
+  binary: string;
+  /** Its arguments (after wrappers were skipped). */
+  args: string[];
+  /** True when the command reads its input from a pipe or from `xargs` (targets may come from there). */
+  fromStdin: boolean;
+}
+
+function resolveSegmentWords(words: string[], fromPipe: boolean, depth: number): ShellInvocation[] {
+  let i = 0;
+  while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i += 1;
+  if (i >= words.length) return [];
+
+  let fromStdin = fromPipe;
+  while (i < words.length) {
+    const word = words[i]!;
+    const binary = word.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+    if (COMMAND_WRAPPERS.has(binary)) {
+      fromStdin = fromStdin || binary === "xargs";
+      i += 1;
+      // Wrapper options (`-n 10`, `-u root`, `-I{}`), env assignments and durations belong to the wrapper.
+      while (
+        i < words.length &&
+        (words[i]!.startsWith("-") ||
+          /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!) ||
+          /^\d+(\.\d+)?[smhd]?$/.test(words[i]!))
+      ) {
+        i += 1;
+      }
+      continue;
+    }
+    const invocation: ShellInvocation = { binary, args: words.slice(i + 1), fromStdin };
+    const result = [invocation];
+    if (SCRIPT_INTERPRETERS.has(binary) && depth < MAX_UNWRAP_DEPTH) {
+      // `sh -c`, but also `bash -lc` and `python3 -uc` style combined short flags.
+      const shLike = /^(?:ba|z|da|k|tc|c)?sh$/.test(binary);
+      const codeFlag = invocation.args.findIndex(
+        (a) => CODE_FLAGS.has(a) || (shLike && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a)),
+      );
+      const code = codeFlag >= 0 ? invocation.args[codeFlag + 1] : undefined;
+      if (code) result.push(...shellInvocations(code, depth + 1));
+    }
+    return result;
+  }
+  return [];
+}
+
+/**
+ * Lists the commands a shell command actually runs: every `| ; & ()`-separated segment, with wrappers
+ * (`env`, `xargs`, `time`, `nice`, `sudo`, ...) skipped, and with the code given to an interpreter through
+ * `-c` / `-e` / `-r` recursed into (depth-limited). A command that cannot be split yields nothing.
+ */
+export function shellInvocations(command: string, depth = 0): ShellInvocation[] {
+  if (!command.trim()) return [];
+  const tokens = tokenizeShell(command);
+  const result: ShellInvocation[] = [];
+  let words: string[] = [];
+  let fromPipe = false;
+  let pendingPipe = false;
+  const flush = () => {
+    if (words.length > 0) result.push(...resolveSegmentWords(words, fromPipe, depth));
+    words = [];
+    fromPipe = false;
+  };
+  for (const token of tokens) {
+    if (token.type === "op") {
+      flush();
+      if (token.value === "|") pendingPipe = true;
+      continue;
+    }
+    if (words.length === 0 && pendingPipe) {
+      fromPipe = true;
+      pendingPipe = false;
+    }
+    words.push(token.value);
+  }
+  flush();
+  return result;
+}
+
+/**
+ * Flags through which target-taking tools read targets or config from a file (case-insensitive). When no
+ * host is written out, any of them makes the command unverifiable.
+ */
+const TARGET_FILE_FLAGS = new Set([
+  "-il",
+  "-l",
+  "-i",
+  "-f",
+  "--excludefile",
+  "--excludelist",
+  "--targets",
+  "--target-file",
+  "--target-list",
+]);
+
+/**
+ * Flags that add targets on top of the ones on the command line (nmap -iL, httpx --targets, curl -K/--config;
+ * `-K` stays case-sensitive because `curl -k` is --insecure). They make the command unverifiable even
+ * when a host is written out.
+ */
+const TARGET_ADDING_FLAGS = new Set(["-il", "--targets", "--target-file", "--target-list", "-K", "--config"]);
+
+const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const OUTPUT_REDIR_RE = /^(?:\d*>>?|&>)/;
+
+/** A word that names a file or path rather than a flag, host or option value. */
+function isFileArgument(word: string): boolean {
+  if (word.startsWith("-") || ASSIGNMENT_RE.test(word)) return false;
+  if (word.startsWith("@")) return true;
+  if (word.includes("/") || word.includes("\\")) return true;
+  if (word.startsWith(".")) return true;
+  return /^[^.\/\\]*\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(word);
+}
+
+/**
+ * Why the targets of one invocation cannot be read, or undefined. With `hostsPresent` only the
+ * flags that add targets count: the hosts written out are checked on their own.
+ */
+function unverifiableReason(inv: ShellInvocation, hostsPresent: boolean): string | undefined {
+  const args = inv.args;
+  const addingFlagIndex = args.findIndex((a) => {
+    const lower = a.toLowerCase();
+    if (TARGET_ADDING_FLAGS.has(lower) || TARGET_ADDING_FLAGS.has(a)) return true;
+    return [...TARGET_ADDING_FLAGS].some(
+      (f) => f !== "-K" && f !== "--config" && lower.startsWith(`${f}=`),
+    );
+  });
+  if (addingFlagIndex >= 0) return `文件参数 ${args[addingFlagIndex]!}`;
+  if (hostsPresent) return undefined;
+
+  if (SAFE_LOCAL_BINS.has(inv.binary)) {
+    return inv.args.some((a) => FIND_EXEC_FLAGS.has(a)) ? "find -exec 执行其他命令" : undefined;
+  }
+  if (SCRIPT_INTERPRETERS.has(inv.binary)) return `脚本解释器 ${inv.binary}`;
+  if (inv.fromStdin) return "通过管道/xargs 从标准输入读取参数";
+
+  const fileFlagIndex = args.findIndex((a) => {
+    const lower = a.toLowerCase();
+    return [...TARGET_FILE_FLAGS].some((f) => lower === f || lower.startsWith(`${f}=`));
+  });
+  if (fileFlagIndex >= 0) return `文件参数 ${args[fileFlagIndex]!}`;
+
+  // Words right after an output redirection name output files, not input.
+  const inputs = args.filter((a, idx) => idx === 0 || !OUTPUT_REDIR_RE.test(args[idx - 1]!));
+  const stdinIndex = inputs.findIndex((a) => a === "-");
+  if (stdinIndex >= 0) return "从标准输入读取参数 (-)";
+  const variableIndex = inputs.findIndex((a) => a.includes("$") || a.includes("`"));
+  if (variableIndex >= 0) {
+    const word = inputs[variableIndex]!;
+    return word === "$" ? "命令替换 $(...)" : `shell 变量或命令替换 (${word})`;
+  }
+  const fileIndex = inputs.findIndex(isFileArgument);
+  if (fileIndex >= 0) return `文件参数 ${inputs[fileIndex]}`;
+  return undefined;
+}
+
+export interface CommandTargetAnalysis {
+  /** Targets written out in the command and resolvable to a host, IP, CIDR or range end. */
+  hosts: string[];
+  /**
+   * True when some command in the line may get targets from a place the guard cannot read: a shell
+   * variable, command substitution, stdin, a target/config file or a script. Only checked when no host is
+   * written out, except for the flags that add targets to the ones on the command line (-iL, --targets, -K).
+   */
+  unverifiable: boolean;
+  /** What made the command unverifiable (Chinese), for the block/confirm message. */
+  unverifiableReason?: string;
+}
+
+/**
+ * Analyses a shell command for the scope guard: the hosts it names, and whether its targets are
+ * unverifiable (`enforcement=block` denies those, `confirm` asks, `off` allows).
+ */
+export function analyzeCommandTargets(command: string): CommandTargetAnalysis {
+  const hosts = extractHostsFromCommand(command);
+  if (!command.trim()) return { hosts, unverifiable: false };
+
+  const invocations = shellInvocations(command);
+  const hostsPresent = hosts.length > 0;
+  const why = invocations.map((inv) => unverifiableReason(inv, hostsPresent)).find((r) => r !== undefined);
+  if (!why) return { hosts, unverifiable: false };
+  return {
+    hosts,
+    unverifiable: true,
+    unverifiableReason: `命令未显式写出任何目标主机，而其目标可能来自: ${why}`,
+  };
+}
+
+export type CommandScopeDecision =
+  | { ok: true }
+  | { ok: false; unverifiable: false; offending: string[]; reason: string }
+  | { ok: false; unverifiable: true; reason: string };
+
+/**
+ * Scope decision for a whole shell command: out-of-scope hosts first, then unverifiable targets
+ * (`enforcement=block` denies those; `confirm` asks the user; `off` allows them).
+ */
+export function checkCommandScope(scope: CyberScope, command: string): CommandScopeDecision {
+  const analysis = analyzeCommandTargets(command);
+  const offending = analysis.hosts.filter((h) => !isAllowedAlways(scope, h) && !checkScope(scope, h).ok);
+  if (offending.length > 0) {
+    return {
+      ok: false,
+      unverifiable: false,
+      offending,
+      reason: `目标 "${offending.join(", ")}" 不在 in_scope 内或命中 out_of_scope`,
+    };
+  }
+  if (analysis.unverifiable) {
+    return { ok: false, unverifiable: true, reason: analysis.unverifiableReason ?? "目标无法核验" };
+  }
+  return { ok: true };
 }
 
 export function formatScopePromptSection(scope: CyberScope | null): string {
@@ -384,7 +976,27 @@ export function formatScopePromptSection(scope: CyberScope | null): string {
     lines.push(
       "工作流：授权确认 → 信息收集 → 漏洞验证/安全评估 → 证据与报告落盘（notes/ evidence/ reports/ pentest/）。",
       "严禁对 out_of_scope 或未授权目标进行探测；产物以评估与复现说明为主。",
+      scopeCommandRule(enforcement),
     );
   }
   return lines.join("\n");
+}
+
+/**
+ * The rule the model must know to work under enforcement=confirm/block: targets are checked as written.
+ */
+export function scopeCommandRule(enforcement: ScopeEnforcement): string {
+  const consequence =
+    enforcement === "block"
+      ? "会被护栏直接拒绝"
+      : enforcement === "confirm"
+        ? "需要用户人工确认后才能执行"
+        : "直接执行";
+  return (
+    "命令目标核验规则：护栏只能检查命令行里显式写出的目标（主机名、IP、URL、网段）。" +
+    `没有写出任何目标、却通过 shell 变量（如 nmap $IP）、命令替换（$(cat hosts)、反引号）、管道/xargs、` +
+    `目标或配置文件参数（nmap -iL hosts.txt、curl -K cfg.txt、-l/-i/-f/--excludefile/--targets）或脚本解释器（python3 exploit.py）间接获得目标的命令${consequence}；` +
+    `即使写出了目标，附加目标文件的参数（nmap -iL、httpx --targets、curl -K/--config）同样${consequence}；` +
+    "请改为在命令中显式写出 in_scope 内的目标（例如 nmap -sV 10.0.0.5），需要批量扫描时逐条写出或先征得用户同意调整 enforcement。"
+  );
 }

@@ -205,13 +205,13 @@ it("e) ledger GUI methods refresh findings, run finding actions and render repor
 				description: "Auth bypass via quote in username",
 				remediation: "Use parameterized queries",
 				evidence_path: "evidence/sqli.txt",
-				evidence_quotes: ["admin' OR '1'='1"],
+				evidence_quotes: ["username=admin' OR '1'='1\nHTTP/1.1 200 OK"],
 				falsification: {
-					reachability: "direct POST",
-					preconditions: "none",
-					downstreamControls: "none",
-					scopeCheck: "in scope",
-					alternativeExplanations: "verified session token is new",
+					reachability: "登录接口 /login 直接接受 POST，无需认证即可到达",
+					preconditions: "只需要一个普通用户名的请求体，没有其它前置条件",
+					downstreamControls: "应用没有参数化查询或 WAF 拦截该载荷，数据库直接执行",
+					scopeCheck: "目标 api.example.com 在 in_scope 的 *.example.com 内，授权明确",
+					alternativeExplanations: "返回 200 且无报错，排除了普通回显或报错路径的可能",
 				},
 			},
 			context,
@@ -286,7 +286,7 @@ it("f) setToolPathsGui and setCustomMcpsGui update gui state and write .cyber JS
 			{
 				entries: [
 					{
-						name: " ghidra ",
+						name: " my-ghidra ",
 						startCommand: " uvx ghidra-mcp ",
 						timeoutSec: 120,
 						enabled: true,
@@ -302,7 +302,7 @@ it("f) setToolPathsGui and setCustomMcpsGui update gui state and write .cyber JS
 			ctx,
 		);
 		assert.equal(ref.gui?.value.customMcps.length, 2);
-		assert.equal(ref.gui?.value.customMcps[0]?.name, "ghidra");
+		assert.equal(ref.gui?.value.customMcps[0]?.name, "my-ghidra");
 		const toolsFile = readJson<{
 			tools: Array<{
 				name: string;
@@ -311,7 +311,7 @@ it("f) setToolPathsGui and setCustomMcpsGui update gui state and write .cyber JS
 			}>;
 		}>(join(wsDir, ".cyber", "tools.json"));
 		assert.equal(toolsFile.tools.length, 1);
-		assert.equal(toolsFile.tools[0]?.name, "ghidra");
+		assert.equal(toolsFile.tools[0]?.name, "my-ghidra");
 		assert.equal(toolsFile.tools[0]?.startCommand, "uvx ghidra-mcp");
 		assert.deepEqual(toolsFile.tools[0]?.mcp, {
 			timeout: 120,
@@ -453,7 +453,8 @@ it("i) 证据 view and report merge dual-graph swarm findings together with file
 		const manualRow = rows.find((f) => f.title === "Manual Ledger Finding");
 		assert.ok(manualRow, "file finding shown in 证据");
 		const manualStatusBefore = manualRow.status;
-		assert.ok(rows.some((f) => f.title === "蜂群发现的越权漏洞" && f.status === "verified"), "graph finding also shown in 证据");
+		// Without the 5-axis proof block a graph finding is a candidate (the evidence gate), still listed in 证据.
+		assert.ok(rows.some((f) => f.title === "蜂群发现的越权漏洞" && f.status === "candidate"), "graph finding also shown in 证据 (as a candidate without proof)");
 		assert.ok(ref.gui?.value.notice.text.includes("证据已刷新"));
 
 		// Triage graph finding to false_positive via same GUI method updates graph and reflects in merged 证据 view
@@ -462,7 +463,8 @@ it("i) 证据 view and report merge dual-graph swarm findings together with file
 		assert.equal(ref.gui?.value.ledger.findings.find((f) => f.title === "Manual Ledger Finding")?.status, manualStatusBefore, "file finding status unaffected by graph triage");
 		// Restore graph finding to reverify for report check
 		await ref.findingActionGui?.({ findingId: gf.id, action: "reverify", machine: "local" }, ctx);
-		assert.equal(ref.gui?.value.ledger.findings.find((f) => f.id === gf.id)?.status, "verified");
+		// Reverify puts the finding back in play; without a proof block it is a candidate, never verified outright.
+		assert.equal(ref.gui?.value.ledger.findings.find((f) => f.id === gf.id)?.status, "candidate");
 
 		// Report includes both sources in one file
 		await ref.renderReportGui?.({ machine: "local" }, ctx);

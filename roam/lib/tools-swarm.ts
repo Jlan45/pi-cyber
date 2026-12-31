@@ -3,11 +3,30 @@
 
 import type { Context, Ctx, JsonValue, SessionId } from "@earendil-works/pi-roam/v1";
 import { chord } from "@earendil-works/pi-roam/v1/worker";
+import { type HeldThing, makeAsAgents, type SessionObjects } from "@earendil-works/pi-roam/v1/worker/harness";
 import { Type } from "typebox";
-import type { CyberStateData } from "../contract.ts";
+import { CyberSessionKind, type CyberStateData } from "../contract.ts";
 import { CyberEngineRpc } from "./graph/contracts.ts";
+import type { GraphMode } from "./graph/types.ts";
 import { stateToScope } from "./scope-io.ts";
 import { cyberDirectTool } from "./tool-kit.ts";
+
+/** What the coordinator tools need from the session: the nearest Cyber thing (if any) and its live state. */
+export interface SwarmCoordinatorEnv {
+	thingId?: string;
+	currentState?: () => CyberStateData | null;
+	/** The session's objects: with `things` lets swarm_start create the session's Cyber thing when it has none. */
+	objects?: SessionObjects;
+	/** The Cyber things the session currently holds (nearest last); empty when the session never entered a Cyber mode. */
+	things?: readonly HeldThing<typeof CyberSessionKind>[];
+}
+
+/** Mode swarm_start runs when the caller gives none: a neutral general exploration/verification task. */
+export const DEFAULT_SWARM_MODE: GraphMode = "review";
+
+function isGraphMode(value: unknown): value is GraphMode {
+	return value === "pentest" || value === "reverse" || value === "review";
+}
 
 function stripUndefined(value: Record<string, unknown>): Record<string, unknown> {
 	const out: Record<string, unknown> = {};
@@ -52,30 +71,59 @@ async function resolveRunId(sessionId: string, runId: string | undefined, contex
 }
 
 /** Replaces the legacy dual-path swarm tools with thin wrappers over the Server graph engine. */
-export function makeSwarmCoordinatorTools(
-	sessionId: string,
-	extra?: { thingId?: string; currentState?: () => CyberStateData | null },
-) {
-	const scopeFields = () => {
+export function makeSwarmCoordinatorTools(sessionId: string, extra?: SwarmCoordinatorEnv) {
+	/**
+	 * The Cyber thing the run is recorded against. The engine and Home list runs through their session's Cyber thing
+	 * (home-api skips runs without one), so a session that never entered a Cyber mode gets one made silently here:
+	 * mode "off", no skill deployed, no workspace bound. An existing thing is reused as is.
+	 */
+	const resolveThing = async (context: Context): Promise<string> => {
+		if (extra?.thingId) return extra.thingId;
+		const objects = extra?.objects;
+		if (!objects) return "";
+		return chord(async (ctx) => {
+			// Re-read the held list at call time: a part re-run after cyber_enter may have given a thing since the tools were built.
+			const held = (extra.things ?? []).filter((t) => t.kind === CyberSessionKind.name).at(-1);
+			if (held) return String(held.thing);
+			const id = await makeAsAgents(
+				objects.here,
+				undefined,
+				CyberSessionKind,
+				{ name: "Cyber session", input: { mode: "off" } },
+				ctx,
+			);
+			return String(id);
+		}, context);
+	};
+	const scopeFields = (state: CyberStateData | null, thingId: string) => {
+		const st = state;
+		return {
+			thing: thingId,
+			// Scope and workspace only exist once the session has a Cyber thing; a review run made without one keeps the
+			// engine's open default scope (and its guard is decided by mode, which stays "review" for such a run).
+			...(st ? { scope: stateToScope(st), workspaceDir: st.workspaceDir } : {}),
+		};
+	};
+	/** Mode for a run: the caller's, else the session's Cyber mode, else the neutral review mode. */
+	const resolveMode = (mode: string | undefined): GraphMode => {
+		if (isGraphMode(mode)) return mode;
 		const st = extra?.currentState?.();
-		return st
-			? {
-					scope: stateToScope(st),
-					workspaceDir: st.workspaceDir,
-					...(extra?.thingId ? { thing: extra.thingId } : {}),
-				}
-			: extra?.thingId
-				? { thing: extra.thingId }
-				: {};
+		if (st?.mode === "pentest" || st?.mode === "reverse") return st.mode;
+		return DEFAULT_SWARM_MODE;
 	};
 	return [
 		cyberDirectTool({
 			name: "swarm_start",
 			description:
-				"启动服务端双图多 Agent 蜂群任务（1 个 Planner + N 个 Worker 槽循环，原子认领意图，双图血缘 + 全量 trace 落库，与 GUI 完全同源）。默认穷尽路径模式：目标证实后继续遍历到 frontier 抽干。",
+				"启动服务端双图多 Agent 蜂群任务（1 个 Planner + N 个 Worker 槽循环，原子认领意图，双图血缘 + 全量 trace 落库，与 GUI 完全同源）。任何有模型的会话都可以直接调用，不要求先进入 Cyber 模式：不传 mode 时按会话当前模式（pentest/reverse）运行，会话未进入 Cyber 模式则为中性 review 模式（通用探索/验证任务，无 scope 护栏、无渗透/逆向角色提示）。适用于任何需要自主、批量、多路径并行推进的工作：全量代码审查、逐模块验证、遍历式排查、穷尽路径探索。默认穷尽路径模式：目标证实后继续遍历到 frontier 抽干。",
 			parameters: Type.Object({
-				goal: Type.String({ description: "总目标（探索/测试/逆向目标描述）" }),
-				mode: Type.Optional(Type.Union([Type.Literal("pentest"), Type.Literal("reverse")])),
+				goal: Type.String({ description: "总目标（探索/验证/测试/逆向目标描述）" }),
+				mode: Type.Optional(
+					Type.Union([Type.Literal("pentest"), Type.Literal("reverse"), Type.Literal("review")], {
+						description:
+							"可选。pentest/reverse 沿用会话的 Cyber 模式与 scope 护栏；review 为中性通用探索/验证（默认，无需先进入 Cyber 模式）",
+					}),
+				),
 				stop_mode: Type.Optional(
 					Type.Union([Type.Literal("exhaust_frontier"), Type.Literal("goal_met")], {
 						description: "exhaust_frontier 遍历到路径清空（默认）/ goal_met 目标达成就停",
@@ -87,13 +135,17 @@ export function makeSwarmCoordinatorTools(
 				seed_intents: Type.Optional(Type.Array(Type.String({ description: "初始探索方向（每条一句话）" }))),
 			}),
 			run: async (args, _api, context) => {
+				const mode = resolveMode(args.mode);
+				// Only a pentest/reverse run needs the session's Cyber thing for its scope; a review run still records against
+				// the session's thing (made silently with mode "off" when the session has none) so Home and the engine can list it.
+				const thingId = await resolveThing(context);
 				const res = (await rpcCall<{ runId: string }>(
 					sessionId,
 					"startRun",
 					{
 						input: stripUndefined({
 							goal: args.goal,
-							mode: args.mode,
+							mode,
 							stopMode: args.stop_mode,
 							maxWorkers: args.max_workers === undefined ? undefined : Math.round(args.max_workers),
 							maxTurns:
@@ -101,12 +153,16 @@ export function makeSwarmCoordinatorTools(
 							intentTimeoutSeconds:
 								args.intent_timeout_seconds === undefined ? undefined : Math.round(args.intent_timeout_seconds),
 							seedIntents: args.seed_intents?.map((s) => ({ summary: s })),
-							...scopeFields(),
+							...(thingId ? scopeFields(extra?.currentState?.() ?? null, thingId) : {}),
 						}),
 					},
 					context,
 				)) as { runId: string };
-				return textOut(res, `已启动蜂群引擎任务 runId=${res.runId}（Server 侧持久队列与双图）。`);
+				const modeLabel = mode === "review" ? "review（通用探索/验证）" : mode;
+				return textOut(
+					res,
+					`已启动蜂群引擎任务 runId=${res.runId}（mode=${modeLabel}，Server 侧持久队列与双图）。`,
+				);
 			},
 		}),
 		cyberDirectTool({
@@ -177,13 +233,16 @@ export function makeSwarmCoordinatorTools(
 					return textOut(results, `已将 ${directions.length} 个方向投递到统一引擎任务 ${explicitRunId}。`);
 				}
 				if (!explicitRunId && args.goal?.trim()) {
+					const thingId = await resolveThing(context);
 					const started = (await rpcCall<{ runId: string }>(
 						sessionId,
 						"startRun",
 						{
 							input: {
 								goal: args.goal,
+								mode: resolveMode(undefined),
 								seedIntents: directions.map((s) => ({ summary: s })),
+								...(thingId ? scopeFields(extra?.currentState?.() ?? null, thingId) : {}),
 							},
 						},
 						context,

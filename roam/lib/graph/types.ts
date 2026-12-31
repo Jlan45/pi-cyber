@@ -3,7 +3,11 @@
 
 import type { CyberScope } from "../core/scope-core.ts";
 
-export type GraphMode = "pentest" | "reverse";
+/**
+ * `review` is the neutral mode: a general exploration/verification task with no Cyber scope guard and no
+ * pentest/reverse role prompt. It is what swarm_start falls back to when the session has not entered a Cyber mode.
+ */
+export type GraphMode = "pentest" | "reverse" | "review";
 
 export type RunStatus = "created" | "running" | "paused" | "done" | "failed" | "timeout" | "stopped";
 export type StopMode = "goal_met" | "exhaust_frontier";

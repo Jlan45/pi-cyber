@@ -10,6 +10,15 @@ export const CYBER_MODES_LABEL: Record<CyberMode, string> = {
 	remediation: "漏洞修复",
 };
 
+/**
+ * What `cyber_enter` learned about moving the session's working folder to the workspace, from the session configure
+ * tool's reply: it confirmed the folder the session now works in, refused, or answered without a location.
+ */
+export type SessionLocationOutcome =
+	| { status: "moved"; folder: string }
+	| { status: "failed"; reason: string }
+	| { status: "unconfirmed" };
+
 export function formatWorkspaceSummary(
 	ensured: {
 		workspaceDir: string;
@@ -18,19 +27,35 @@ export function formatWorkspaceSummary(
 		scope: CyberScope;
 	},
 	label: string,
+	location: SessionLocationOutcome = { status: "unconfirmed" },
 ): string {
 	const targets = ensured.manifest.targets.length
 		? ensured.manifest.targets.map((t) => `  - ${t.name}: ${t.path}`).join("\n")
 		: "  (暂无登记目标)";
+	// The directory line and any warning name the same absolute workspace path that the prompt section names, so the
+	// model never reads one directory in the reply and another in the prompt.
+	const dirLine =
+		location.status === "moved" && location.folder === ensured.workspaceDir
+			? `- 工作区目录 (已切换为当前会话目录): ${ensured.workspaceDir}`
+			: `- 工作区目录: ${ensured.workspaceDir}`;
+	const warning =
+		location.status === "failed"
+			? `注意：自动切换会话目录未生效（${location.reason}），命令请显式使用工作区路径 ${ensured.workspaceDir}。`
+			: location.status === "moved" && location.folder !== ensured.workspaceDir
+				? `注意：会话目录为 ${location.folder}，与工作区不同，命令请显式使用工作区路径 ${ensured.workspaceDir}。`
+				: location.status === "unconfirmed"
+					? `注意：未能确认会话目录是否已切换到工作区，命令请以工作区绝对路径 ${ensured.workspaceDir} 为准。`
+					: "";
 	return [
 		`已进入「${label}」模式，Cyber 工作区已就绪：`,
 		`- 任务名称: ${ensured.engagementName}`,
-		`- 工作区目录 (已切换为当前会话目录): ${ensured.workspaceDir}`,
+		dirLine,
 		`- 目录约定: targets/ 样本与资产, notes/ 笔记, evidence/ 证据(raw/ 原始输出), reports/ 报告`,
 		`- 授权范围: in_scope=${ensured.scope.in_scope.join(", ") || "(未设置)"} | out_of_scope=${ensured.scope.out_of_scope.join(", ") || "(无)"}`,
 		`- 噪音档位: ${ensured.scope.noise_profile ?? "balanced"}`,
 		"已登记目标:",
 		targets,
+		...(warning ? [warning] : []),
 		"",
 		label === "渗透"
 			? "下一步：如授权范围尚未设置，先调用 pentest_set_scope 写入 in_scope；渗透直接用 bash/read/write 等工具在工作区内执行。"
@@ -38,11 +63,24 @@ export function formatWorkspaceSummary(
 	].join("\n");
 }
 
-export function buildCyberPromptSection(state: CyberStateData, scope: CyberScope | null): string {
+/**
+ * `sessionLocation` says whether the session's working folder is known to have been moved to the workspace. Without it
+ * (the prompt renderer only reads Cyber state, which does not record that) the line asks for absolute paths instead of
+ * claiming relative paths already resolve inside the workspace.
+ */
+export function buildCyberPromptSection(
+	state: CyberStateData,
+	scope: CyberScope | null,
+	sessionLocation: "moved" | "unconfirmed" = "unconfirmed",
+): string {
 	const modeLabel = CYBER_MODES_LABEL[state.mode];
 	const lines: string[] = [
 		`## Cyber 工作模式：${modeLabel}`,
-		`- 工作区目录: ${state.workspaceDir}（当前相对路径与命令执行目录已指向此处）`,
+		`- 工作区目录: ${state.workspaceDir}${
+			sessionLocation === "moved"
+				? "（当前相对路径与命令执行目录已指向此处）"
+				: "（请以工作区绝对路径为准，相对路径是否指向此处以 cyber_enter 的回复为准）"
+		}`,
 		`- 执行环境: ${state.runtimeName}${state.machineId ? ` (machine ${state.machineId})` : ""}；bash/read/write/edit 等工具直接在会话 location 所在机器执行。`,
 		"- 目录约定: targets/（原始样本只读，勿随意改动） notes/（过程笔记） evidence/ 与 evidence/raw/（证据与原始输出） reports/（最终报告）",
 	];
