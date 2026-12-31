@@ -271,3 +271,141 @@ export function describeActivityStep(step: ActivityRow, nodesById?: ReadonlyMap<
 	}
 	return { ...base, kind: "state", title: summary || "状态更新", description: "", state };
 }
+
+/** One node of the swarm graph tree view: a graph node and its children (derived intents + yielded facts/findings). */
+export interface SwarmTreeNode {
+	readonly node: NodeRow;
+	readonly children: readonly SwarmTreeNode[];
+	/** Cycle cut: this child is already on the path to the root (shown as a reference, not expanded). */
+	readonly loop?: boolean;
+	/** This node is reachable from more than one parent; the value is how many extra parents were folded away. */
+	readonly extraParents?: number;
+}
+
+export interface SwarmTreeResult {
+	readonly roots: readonly SwarmTreeNode[];
+	/** Nodes drawn in the tree (goals, intents, facts, findings; origin goal-fact and hints folded/hidden). */
+	readonly total: number;
+	readonly counts: {
+		readonly goals: number;
+		readonly intents: number;
+		readonly facts: number;
+		readonly findings: number;
+	};
+}
+
+/**
+ * Folds a run's dual graph (edges: derived_from parent→child, yields intent→fact/finding) into a tree diagram.
+ * Goals are roots; the origin fact (state "origin") is folded and its children hang under the first goal; a node
+ * reachable from several parents is drawn once with extraParents counted; cycles become `loop` leaf references.
+ */
+export function buildSwarmTree(nodes: readonly NodeRow[], edges: readonly EdgeRow[]): SwarmTreeResult {
+	const active = nodes.filter((n) => n.kind !== "hint" && n.state !== "deleted");
+	const byId = new Map<string, NodeRow>();
+	for (const n of active) byId.set(n.id, n);
+	const goals = active.filter((n) => n.kind === "goal").sort((a, b) => a.num - b.num);
+	const origins = active.filter((n) => n.kind === "fact" && n.state === "origin");
+	const originIds = new Set(origins.map((n) => n.id));
+
+	const childMap = new Map<string, NodeRow[]>();
+	const parentIds = new Map<string, Set<string>>();
+	const addChild = (parentId: string, child: NodeRow) => {
+		if (parentId === child.id) return;
+		const list = childMap.get(parentId) ?? [];
+		if (!list.some((c) => c.id === child.id)) list.push(child);
+		childMap.set(parentId, list);
+		const set = parentIds.get(child.id) ?? new Set<string>();
+		set.add(parentId);
+		parentIds.set(child.id, set);
+	};
+	for (const e of edges) {
+		const src = byId.get(e.src);
+		const dst = byId.get(e.dst);
+		if (!src || !dst) continue;
+		if (e.rel === "derived_from" || e.rel === "yields" || e.rel === "proves") addChild(src.id, dst);
+	}
+
+	const placed = new Map<string, { extraParents?: number }>();
+	const inPath = new Set<string>();
+	const build = (node: NodeRow): SwarmTreeNode => {
+		const self: { node: NodeRow; children: SwarmTreeNode[]; loop?: boolean; extraParents?: number } = {
+			node,
+			children: [],
+		};
+		placed.set(node.id, self);
+		inPath.add(node.id);
+		const kids = (childMap.get(node.id) ?? []).slice().sort((a, b) => a.num - b.num);
+		for (const child of kids) {
+			if (inPath.has(child.id)) {
+				self.children.push({ node: child, children: [], loop: true });
+				continue;
+			}
+			const existing = placed.get(child.id);
+			if (existing) {
+				existing.extraParents = (existing.extraParents ?? 0) + 1;
+				continue;
+			}
+			self.children.push(build(child));
+		}
+		inPath.delete(node.id);
+		return self;
+	};
+
+	// Top-level nodes: no parents, or only parented by a folded origin fact.
+	const isTopLevel = (n: NodeRow): boolean => {
+		const parents = parentIds.get(n.id);
+		if (!parents || parents.size === 0) return true;
+		for (const p of parents) if (!originIds.has(p)) return false;
+		return true;
+	};
+	const topNodes = active
+		.filter((n) => n.kind !== "goal" && !originIds.has(n.id) && isTopLevel(n))
+		.sort((a, b) => a.num - b.num);
+
+	const roots: SwarmTreeNode[] = [];
+	if (goals.length > 0) {
+		for (const g of goals) roots.push(build(g));
+		const mainGoal = roots[0]! as { node: NodeRow; children: SwarmTreeNode[] };
+		for (const n of topNodes) {
+			if (inPath.has(n.id)) continue;
+			if (placed.has(n.id)) normalizeMerge(placed, parentIds, originIds, n);
+			mainGoal.children.push(build(n));
+		}
+		mainGoal.children.sort((a, b) => a.node.num - b.node.num);
+	} else {
+		for (const n of topNodes) roots.push(build(n));
+	}
+
+	// Anything still unplaced (e.g. its only parent was deleted) is shown as an extra root so nothing is lost.
+	for (const n of active) {
+		if (n.kind === "goal" || originIds.has(n.id) || placed.has(n.id)) continue;
+		roots.push(build(n));
+	}
+
+	const counts = { goals: 0, intents: 0, facts: 0, findings: 0 };
+	for (const n of placed.keys()) {
+		const node = byId.get(n);
+		if (!node) continue;
+		if (node.kind === "goal") counts.goals += 1;
+		else if (node.kind === "intent") counts.intents += 1;
+		else if (node.kind === "fact") counts.facts += 1;
+		else if (node.kind === "finding") counts.findings += 1;
+	}
+	return { roots, total: placed.size, counts };
+}
+
+/** A top-level node whose extra origin-fact parent was folded counts that origin as an extra parent. */
+function normalizeMerge(
+	placed: Map<string, { extraParents?: number }>,
+	parentIds: Map<string, Set<string>>,
+	originIds: Set<string>,
+	node: NodeRow,
+): void {
+	const parents = parentIds.get(node.id);
+	if (!parents) return;
+	const extraOrigins = [...parents].filter((p) => originIds.has(p)).length;
+	if (extraOrigins > 0) {
+		const entry = placed.get(node.id);
+		if (entry) entry.extraParents = Math.max(entry.extraParents ?? 0, extraOrigins);
+	}
+}

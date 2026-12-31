@@ -257,8 +257,8 @@ rl.on("line", (line) => {
 	await waitUntil(browser, `!!document.querySelector('[data-cyber="graph-goal-input"]')`, "swarm graph goal input");
 	await waitUntil(
 		browser,
-		`!!document.querySelector('[data-cyber="graph-steps-view"]')`,
-		"swarm steps view is the default sub-tab",
+		`!!document.querySelector('[data-cyber="graph-tree-view"]')`,
+		"swarm graph tree view is the default sub-tab",
 	);
 	await typeIntoField(browser, '[data-cyber="graph-goal-input"]', "E2E 双图路径遍历测试");
 	await waitUntil(

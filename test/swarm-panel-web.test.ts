@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import type { ActivityRow, EdgeRow, IntentOutcome, NodeRow } from "../roam/lib/graph/types.ts";
 import {
 	assetIdsToInput,
+	buildSwarmTree,
 	describeActivityStep,
 	buildLineageRows,
 	filterIntentNodes,
@@ -337,5 +338,97 @@ describe("describeActivityStep", () => {
 		);
 		assert.equal(hint.kind, "user");
 		assert.equal(hint.actor, "人工");
+	});
+});
+
+
+describe("buildSwarmTree", () => {
+	function edge(src: string, rel: EdgeRow["rel"], dst: string): EdgeRow {
+		return { id: `${src}-${rel}-${dst}`, run: "run-1", src, rel, dst, createdAt: 1 };
+	}
+
+	it("folds origin fact under the goal and nests intents → facts/findings → derived intents", () => {
+		const nodes = [
+			mkNode({ id: "goal", num: 1, kind: "goal", state: "open", summary: "总目标" }),
+			mkNode({ id: "origin", num: 2, kind: "fact", state: "origin", summary: "总目标" }),
+			mkNode({ id: "i1", num: 3, kind: "intent", state: "done", summary: "意图一" }),
+			mkNode({ id: "f1", num: 4, kind: "fact", state: "confirmed", summary: "事实一" }),
+			mkNode({ id: "v1", num: 5, kind: "finding", state: "confirmed", summary: "漏洞一" }),
+			mkNode({ id: "i2", num: 6, kind: "intent", state: "running", summary: "意图二" }),
+			mkNode({ id: "h1", num: 7, kind: "hint", state: "active", summary: "提示" }),
+			mkNode({ id: "i3", num: 8, kind: "intent", state: "deleted", summary: "已删除" }),
+		];
+		const edges = [
+			edge("origin", "derived_from", "i1"),
+			edge("i1", "yields", "f1"),
+			edge("i1", "yields", "v1"),
+			edge("f1", "derived_from", "i2"),
+		];
+		const tree = buildSwarmTree(nodes, edges);
+		assert.equal(tree.roots.length, 1);
+		assert.equal(tree.roots[0]?.node.id, "goal");
+		// origin fact folded: its child intent hangs directly under the goal
+		const goalKids = tree.roots[0]?.children ?? [];
+		assert.deepEqual(
+			goalKids.map((c) => c.node.id),
+			["i1"],
+		);
+		const i1 = goalKids[0]!;
+		assert.deepEqual(
+			i1.children.map((c) => c.node.id),
+			["f1", "v1"],
+		);
+		assert.equal(i1.children[0]?.children[0]?.node.id, "i2");
+		assert.equal(tree.counts.goals, 1);
+		assert.equal(tree.counts.intents, 2, "deleted intent excluded");
+		assert.equal(tree.counts.facts, 1, "origin fact excluded from fact count");
+		assert.equal(tree.counts.findings, 1);
+		assert.equal(tree.total, 5);
+	});
+
+	it("keeps each node once: multiple parents count extraParents and cycles become loop leaves", () => {
+		const nodes = [
+			mkNode({ id: "goal", num: 1, kind: "goal", state: "open" }),
+			mkNode({ id: "origin", num: 2, kind: "fact", state: "origin" }),
+			mkNode({ id: "i1", num: 3, kind: "intent", state: "done", summary: "根意图一" }),
+			mkNode({ id: "i2", num: 4, kind: "intent", state: "done", summary: "根意图二" }),
+			mkNode({ id: "f1", num: 5, kind: "fact", state: "confirmed", summary: "被两条意图派生" }),
+			mkNode({ id: "i3", num: 6, kind: "intent", state: "open", summary: "由 f1 派生" }),
+		];
+		const edges = [
+			edge("origin", "derived_from", "i1"),
+			edge("origin", "derived_from", "i2"),
+			edge("i1", "yields", "f1"),
+			edge("i2", "yields", "f1"),
+			edge("f1", "derived_from", "i3"),
+			// cycle: i3 claims to yield the ancestor fact f1 again
+			edge("i3", "yields", "f1"),
+		];
+		const tree = buildSwarmTree(nodes, edges);
+		const goal = tree.roots[0]!;
+		const [first, second] = goal.children;
+		assert.equal(first?.node.id, "i1");
+		assert.equal(second?.node.id, "i2");
+		const f1 = first?.children[0];
+		assert.equal(f1?.node.id, "f1");
+		// f1 is drawn once (under i1); the second parent i2 folds it and counts an extra parent
+		assert.equal(f1?.extraParents, 1);
+		assert.equal(second?.children.length, 0);
+		// f1 -> i3, and i3's edge back to f1 is cut as a loop reference
+		const i3 = f1?.children[0];
+		assert.equal(i3?.node.id, "i3");
+		assert.equal(i3?.children[0]?.loop, true);
+		assert.equal(i3?.children[0]?.node.id, "f1");
+	});
+
+	it("without goals uses derivation roots and still shows orphan nodes", () => {
+		const nodes = [
+			mkNode({ id: "origin", num: 1, kind: "fact", state: "origin" }),
+			mkNode({ id: "i1", num: 2, kind: "intent", state: "open", summary: "根意图" }),
+			mkNode({ id: "orphan", num: 3, kind: "fact", state: "confirmed", summary: "孤立事实" }),
+		];
+		const tree = buildSwarmTree(nodes, [edge("origin", "derived_from", "i1")]);
+		const ids = tree.roots.map((r) => r.node.id);
+		assert.deepEqual(ids.sort(), ["i1", "orphan"]);
 	});
 });
