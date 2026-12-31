@@ -32,10 +32,11 @@ import {
 	PermissionHint,
 	useHubActions,
 } from "./shared-ui.tsx";
+import { SwarmGraphView } from "./swarm-graph.tsx";
 import { SwarmStepsView } from "./swarm-steps.tsx";
 import { SwarmTreeView } from "./swarm-tree.tsx";
 
-type SubTab = "tree" | "steps" | "intents" | "coverage" | "chain" | "traces" | "export";
+type SubTab = "graph" | "tree" | "steps" | "intents" | "coverage" | "chain" | "traces" | "export";
 
 type RunControlAction = "pause" | "resume" | "drain" | "stop";
 type IntentControlAction = "pause" | "resume" | "stop" | "retry" | "steer";
@@ -67,6 +68,7 @@ const INTENT_STATE_COLORS: Record<string, { bg: string; fg: string }> = {
 const INTENT_FILTER_OPTIONS = ["all", "open", "running", "paused", "done", "blocked", "exhausted", "stopped"] as const;
 const STAT_KEYS = ["open", "running", "paused", "done", "exhausted", "blocked", "stopped"] as const;
 const SUB_TABS: ReadonlyArray<{ id: SubTab; label: string }> = [
+	{ id: "graph", label: "图谱画板" },
 	{ id: "tree", label: "图谱树" },
 	{ id: "steps", label: "工作步骤" },
 	{ id: "intents", label: "路径与意图" },
@@ -149,7 +151,7 @@ export function SwarmPanel(props: {
 	const [heartbeatSeconds, setHeartbeatSeconds] = useState("120");
 	const [seedText, setSeedText] = useState("");
 
-	const [subTab, setSubTab] = useState<SubTab>("tree");
+	const [subTab, setSubTab] = useState<SubTab>("graph");
 	const [steps, setSteps] = useState<ActivityRow[]>([]);
 	const [stepsTotal, setStepsTotal] = useState(0);
 	const [intentFilter, setIntentFilter] = useState<string>("all");
@@ -892,7 +894,8 @@ export function SwarmPanel(props: {
 				))}
 			</div>
 
-			{detailState ? (
+			{/* The graph canvas tab expands node details in its own side card; other tabs keep the shared detail panel. */}
+			{detailState && subTab !== "graph" ? (
 				<div className={styles.card} data-cyber="graph-intent-detail-panel">
 					<div className={styles.cardHeader}>
 						<div>
@@ -1008,6 +1011,18 @@ export function SwarmPanel(props: {
 						) : null}
 					</div>
 				</div>
+			) : null}
+
+			{subTab === "graph" ? (
+				<SwarmGraphView
+					nodes={snapshot?.nodes ?? []}
+					edges={snapshot?.edges ?? []}
+					detail={detailState}
+					onSelectNode={(nodeId) => {
+						void openIntentDetail(nodeId);
+					}}
+					onCloseDetail={() => setDetailState(null)}
+				/>
 			) : null}
 
 			{subTab === "tree" ? (

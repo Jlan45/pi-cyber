@@ -1021,3 +1021,161 @@
 	background: rgba(190, 18, 60, 0.13);
 	color: #9f1239;
 }
+
+/* Swarm "图谱画板": nodes-as-dots + links SVG canvas on the left, expanded node detail card on the right. */
+.graphLayout {
+	display: flex;
+	flex-direction: row;
+	align-items: stretch;
+	gap: 12px;
+	margin-top: 8px;
+}
+
+@media (width < 1100px) {
+	.graphLayout {
+		flex-direction: column;
+	}
+}
+
+.graphBoard {
+	flex: 1 1 auto;
+	min-width: 0;
+	position: relative;
+	border-radius: 10px;
+	border: 1px solid rgba(128, 128, 128, 0.2);
+	background:
+		radial-gradient(circle at 1px 1px, rgba(128, 128, 128, 0.22) 1px, transparent 0) 0 0 / 22px 22px,
+		rgba(128, 128, 128, 0.03);
+	padding: 4px 4px 26px;
+}
+
+.graphSvg {
+	display: block;
+	width: 100%;
+	height: auto;
+	max-height: 620px;
+	user-select: none;
+}
+
+.graphNode {
+	cursor: pointer;
+}
+
+.graphNode:hover {
+	filter: brightness(1.12);
+}
+
+.graphNode[data-tone="running"] > circle,
+.graphNode[data-tone="running"] > rect {
+	animation: stepPulse 1.6s ease-in-out infinite;
+}
+
+.graphNode:focus-visible {
+	outline: none;
+}
+
+.graphNode:focus-visible > circle,
+.graphNode:focus-visible > rect {
+	stroke: #0f172a;
+	stroke-width: 2.6;
+}
+
+.graphNodeText {
+	font-size: 10px;
+	font-weight: 650;
+	font-family: ui-sans-serif, system-ui, sans-serif;
+	pointer-events: none;
+	user-select: none;
+}
+
+.graphLegend {
+	position: absolute;
+	left: 8px;
+	right: 8px;
+	bottom: 4px;
+	display: flex;
+	flex-direction: row;
+	flex-wrap: wrap;
+	gap: 10px;
+	font-size: 11px;
+	color: var(--semantic-color-text-secondary, #64748b);
+	pointer-events: none;
+}
+
+.graphLegend span {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.graphLegend i {
+	width: 9px;
+	height: 9px;
+	border-radius: 999px;
+	display: inline-block;
+}
+
+.graphDetailHint {
+	flex: 0 0 300px;
+	border-radius: 10px;
+	border: 1px dashed rgba(128, 128, 128, 0.3);
+	padding: 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+@media (width < 1100px) {
+	.graphDetailHint {
+		flex: 1 1 auto;
+	}
+}
+
+.graphDetail {
+	flex: 0 0 340px;
+	width: 340px;
+	max-height: 640px;
+	overflow-y: auto;
+	border-radius: 10px;
+	border: 1px solid rgba(128, 128, 128, 0.25);
+	background: rgba(128, 128, 128, 0.04);
+	padding: 10px 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+@media (width < 1100px) {
+	.graphDetail {
+		flex: 1 1 auto;
+		width: auto;
+		max-height: none;
+	}
+}
+
+.graphDetailDot {
+	flex: 0 0 10px;
+	width: 10px;
+	height: 10px;
+	border-radius: 999px;
+	display: inline-block;
+}
+
+.graphDetailSummary {
+	margin: 0;
+	font-size: 13px;
+	line-height: 1.5;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	-webkit-user-select: text;
+	user-select: text;
+}
+
+.stepsListCompact {
+	list-style: none;
+	margin: 2px 0 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	overflow-y: auto;
+}

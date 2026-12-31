@@ -84,8 +84,9 @@ it("drives workspace engage, mode switch, scope save/check, MCP cards, swarm gra
 		// Swarm dual-graph console renders controls and click-switches sub-tabs without commands.
 		await click(page, '[data-cyber-tab="swarm"]');
 		await waitFor(() => el('[data-cyber="graph-goal-input"]'), { timeout: 10_000 });
-		// Tree view is the first default sub-tab; the steps timeline sits next to it.
-		await waitFor(() => el('[data-cyber="graph-tree-view"]'), { timeout: 10_000 });
+		// Graph canvas (dots and links) is the first default sub-tab; tree and steps views sit next to it.
+		await waitFor(() => el('[data-cyber="graph-canvas-view"]'), { timeout: 10_000 });
+		el('[data-cyber="graph-subtab-tree"]');
 		el('[data-cyber="graph-subtab-steps"]');
 		await click(page, '[data-cyber="graph-subtab-steps"]');
 		await waitFor(() => el('[data-cyber="graph-steps-view"]'), { timeout: 10_000 });

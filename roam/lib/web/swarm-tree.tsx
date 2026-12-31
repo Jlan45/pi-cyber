@@ -4,64 +4,8 @@
 import { useMemo, useState } from "react";
 import type { EdgeRow, NodeRow } from "../graph/types.ts";
 import styles from "./cyber-gui.module.css";
-import { buildSwarmTree, intentStateLabel, outcomeLabel, type SwarmTreeNode } from "./graph-web.ts";
+import { buildSwarmTree, SWARM_SEVERITY_LABELS, type SwarmTreeNode, swarmNodeMeta } from "./graph-web.ts";
 import { Chip, EmptyBox } from "./shared-ui.tsx";
-
-const KIND_LABELS: Record<string, string> = {
-	goal: "目标",
-	intent: "意图",
-	fact: "事实",
-	finding: "漏洞",
-};
-const GOAL_STATE_LABELS: Record<string, string> = { open: "待完成", met: "已达成", abandoned: "已放弃" };
-const FACT_STATE_LABELS: Record<string, string> = { confirmed: "已确认", origin: "起点", dismissed: "已排除" };
-const FINDING_STATE_LABELS: Record<string, string> = { confirmed: "已确认", dismissed: "已排除" };
-const SEVERITY_LABELS: Record<string, string> = {
-	critical: "严重",
-	high: "高危",
-	medium: "中危",
-	low: "低危",
-	info: "提示",
-};
-
-interface NodeMeta {
-	readonly kindLabel: string;
-	readonly stateLabel: string;
-	readonly tone: string;
-	readonly severity?: string;
-	readonly outcome?: string;
-}
-
-function describeTreeNode(node: NodeRow): NodeMeta {
-	const kindLabel = KIND_LABELS[node.kind] ?? node.kind;
-	let stateLabel = node.state;
-	let tone: string = node.kind;
-	if (node.kind === "goal") {
-		stateLabel = GOAL_STATE_LABELS[node.state] ?? node.state;
-		tone = "goal";
-	} else if (node.kind === "intent") {
-		stateLabel = intentStateLabel(node.state);
-		tone = node.state;
-	} else if (node.kind === "fact") {
-		stateLabel = FACT_STATE_LABELS[node.state] ?? node.state;
-		tone = "fact";
-	} else if (node.kind === "finding") {
-		stateLabel = FINDING_STATE_LABELS[node.state] ?? node.state;
-		tone = "finding";
-	}
-	const payload =
-		node.payload && typeof node.payload === "object" ? (node.payload as Record<string, unknown>) : undefined;
-	const severity = typeof payload?.severity === "string" && payload.severity ? payload.severity : undefined;
-	const outcome =
-		node.kind === "intent" && node.outcome ? outcomeLabel(node.outcome.status) : (undefined as string | undefined);
-	return {
-		kindLabel,
-		stateLabel,
-		tone,
-		...(severity ? { severity } : {}),
-		...(outcome ? { outcome } : {}),
-	};
-}
 
 export function SwarmTreeView({
 	nodes,
@@ -135,7 +79,7 @@ function TreeItem({
 	readonly onSelectNode?: (nodeId: string) => void;
 }) {
 	const { node, children, loop, extraParents } = item;
-	const meta = describeTreeNode(node);
+	const meta = swarmNodeMeta(node);
 	const hasChildren = children.length > 0 && !loop;
 	const isCollapsed = collapsed.has(node.id);
 	const selected = selectedNodeId === node.id;
@@ -178,7 +122,7 @@ function TreeItem({
 					<span className={styles.treeSummary}>{node.summary}</span>
 					{meta.severity ? (
 						<span className={styles.treeChip} data-chip-tone={meta.severity}>
-							{SEVERITY_LABELS[meta.severity] ?? meta.severity}
+							{SWARM_SEVERITY_LABELS[meta.severity] ?? meta.severity}
 						</span>
 					) : null}
 					<span className={styles.treeChip} data-chip-tone={meta.tone}>

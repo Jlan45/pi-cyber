@@ -48,6 +48,67 @@ export function outcomeLabel(s: string): string {
 	return OUTCOME_STATUS_LABELS[s] ?? s;
 }
 
+export const SWARM_SEVERITY_LABELS: Record<string, string> = {
+	critical: "严重",
+	high: "高危",
+	medium: "中危",
+	low: "低危",
+	info: "提示",
+};
+
+const SWARM_KIND_LABELS: Record<string, string> = {
+	goal: "目标",
+	intent: "意图",
+	fact: "事实",
+	finding: "漏洞",
+	hint: "提示",
+};
+const SWARM_GOAL_STATE_LABELS: Record<string, string> = { open: "待完成", met: "已达成", abandoned: "已放弃" };
+const SWARM_FACT_STATE_LABELS: Record<string, string> = { confirmed: "已确认", origin: "起点", dismissed: "已排除" };
+const SWARM_FINDING_STATE_LABELS: Record<string, string> = { confirmed: "已确认", dismissed: "已排除" };
+
+export interface SwarmNodeMeta {
+	readonly kindLabel: string;
+	readonly stateLabel: string;
+	/** Palette key: goal / intent states (open, running, done, blocked, exhausted, stopped, paused) / fact / finding. */
+	readonly tone: string;
+	readonly severity?: string;
+	readonly outcome?: string;
+}
+
+/** How a dual-graph node reads (labels + colour tone) — shared by the tree view and the graph canvas. */
+export function swarmNodeMeta(node: NodeRow): SwarmNodeMeta {
+	const kindLabel = SWARM_KIND_LABELS[node.kind] ?? node.kind;
+	let stateLabel = node.state;
+	let tone: string = node.kind;
+	if (node.kind === "goal") {
+		stateLabel = SWARM_GOAL_STATE_LABELS[node.state] ?? node.state;
+		tone = "goal";
+	} else if (node.kind === "intent") {
+		stateLabel = intentStateLabel(node.state);
+		tone = node.state;
+	} else if (node.kind === "fact") {
+		stateLabel = SWARM_FACT_STATE_LABELS[node.state] ?? node.state;
+		tone = "fact";
+	} else if (node.kind === "finding") {
+		stateLabel = SWARM_FINDING_STATE_LABELS[node.state] ?? node.state;
+		tone = "finding";
+	}
+	const payload =
+		node.payload && typeof node.payload === "object" ? (node.payload as Record<string, unknown>) : undefined;
+	const severity =
+		typeof payload?.severity === "string" && payload.severity ? payload.severity : (undefined as string | undefined);
+	const outcome =
+		node.kind === "intent" && node.outcome ? outcomeLabel(node.outcome.status) : (undefined as string | undefined);
+	return {
+		kindLabel,
+		stateLabel,
+		tone,
+		...(severity ? { severity } : {}),
+		...(outcome ? { outcome } : {}),
+	};
+}
+
 export function formatOutcomeBrief(node: NodeRow): string {
 	const outcome = node.outcome;
 	if (!outcome) {
@@ -408,4 +469,230 @@ function normalizeMerge(
 		const entry = placed.get(node.id);
 		if (entry) entry.extraParents = Math.max(entry.extraParents ?? 0, extraOrigins);
 	}
+}
+
+/** A point on the swarm graph canvas (SVG viewBox coordinates). */
+export interface SwarmGraphPoint {
+	readonly id: string;
+	readonly x: number;
+	readonly y: number;
+}
+
+export interface SwarmGraphLayoutEdge {
+	readonly id: string;
+	readonly src: string;
+	readonly dst: string;
+	readonly rel: string;
+}
+
+export interface SwarmGraphLayout {
+	readonly width: number;
+	readonly height: number;
+	/** Positions of every drawn node, keyed by node id, in the canvas' viewBox coordinates (node centers). */
+	readonly positions: ReadonlyMap<string, SwarmGraphPoint>;
+	readonly nodes: readonly NodeRow[];
+	readonly edges: readonly SwarmGraphLayoutEdge[];
+}
+
+export interface SwarmGraphLayoutOptions {
+	readonly width?: number;
+	readonly height?: number;
+	readonly iterations?: number;
+	readonly padding?: number;
+	/** Keep at least this much distance between node centers so dots never overlap. */
+	readonly minSeparation?: number;
+}
+
+/**
+ * Deterministic force-directed layout for the dual graph canvas (nodes and links, like a whiteboard):
+ * goals, intents, facts and findings are drawn; the origin fact is folded (its edges are re-attached to the goal);
+ * edges are derived_from/yields/proves among drawn nodes. The same input always yields the same picture.
+ */
+export function layoutSwarmGraph(
+	nodes: readonly NodeRow[],
+	edges: readonly EdgeRow[],
+	options: SwarmGraphLayoutOptions = {},
+): SwarmGraphLayout {
+	const W = options.width ?? 1000;
+	const H = options.height ?? 580;
+	const iterations = options.iterations ?? 220;
+	const pad = options.padding ?? 34;
+	const minSep = options.minSeparation ?? 34;
+
+	const byId = new Map<string, NodeRow>();
+	for (const n of nodes) {
+		if (n.kind === "hint" || n.state === "deleted") continue;
+		if (n.kind === "fact" && n.state === "origin") continue;
+		byId.set(n.id, n);
+	}
+	const included = [...byId.values()].sort((a, b) => a.num - b.num);
+	const goal = included.find((n) => n.kind === "goal");
+	const originIds = new Set(nodes.filter((n) => n.kind === "fact" && n.state === "origin").map((n) => n.id));
+
+	const links: SwarmGraphLayoutEdge[] = [];
+	const seen = new Set<string>();
+	const addLink = (id: string, src: string, dst: string, rel: string) => {
+		if (!byId.has(src) || !byId.has(dst) || src === dst) return;
+		const key = `${src}->${dst}:${rel}`;
+		if (seen.has(key)) return;
+		seen.add(key);
+		links.push({ id, src, dst, rel });
+	};
+	for (const e of edges) {
+		if (e.rel !== "derived_from" && e.rel !== "yields" && e.rel !== "proves") continue;
+		if (originIds.has(e.src) && goal) addLink(e.id, goal.id, e.dst, e.rel);
+		else addLink(e.id, e.src, e.dst, e.rel);
+	}
+
+	const n = included.length;
+	if (n === 0) return { width: W, height: H, positions: new Map(), nodes: [], edges: links };
+	const index = new Map<string, number>();
+	included.forEach((node, i) => {
+		index.set(node.id, i);
+	});
+
+	// Rough depth from the roots (goal first, then parentless nodes) just to seed the initial circle.
+	const parents = new Map<number, number[]>();
+	for (const l of links) {
+		const p = index.get(l.src);
+		const c = index.get(l.dst);
+		if (p === undefined || c === undefined) continue;
+		const arr = parents.get(c) ?? [];
+		if (!arr.includes(p)) arr.push(p);
+		parents.set(c, arr);
+	}
+	const depth = new Array<number>(n).fill(0);
+	const roots: number[] = [];
+	if (goal) roots.push(index.get(goal.id)!);
+	for (let i = 0; i < n; i += 1) if (!parents.has(i) && !roots.includes(i)) roots.push(i);
+	for (const r of roots) depth[r] = 0;
+	for (let pass = 0; pass < Math.min(n, 24); pass += 1) {
+		let changed = false;
+		for (let i = 0; i < n; i += 1) {
+			const ps = parents.get(i);
+			if (!ps || ps.length === 0) continue;
+			const d = Math.max(...ps.map((p) => depth[p]!)) + 1;
+			if (d !== depth[i] && d < n) {
+				depth[i] = d;
+				changed = true;
+			}
+		}
+		if (!changed) break;
+	}
+
+	const cx = W / 2;
+	const cy = H / 2;
+	const xs = new Array<number>(n);
+	const ys = new Array<number>(n);
+	for (let i = 0; i < n; i += 1) {
+		const theta = i * 2.399963229728653;
+		const radius = Math.min(W, H) * 0.08 + depth[i]! * Math.min(W, H) * 0.115;
+		xs[i] = cx + Math.cos(theta) * radius;
+		ys[i] = cy + Math.sin(theta) * radius;
+	}
+
+	// Fruchterman–Reingold with cooling, clamped to the padded canvas.
+	const usableW = Math.max(1, W - pad * 2);
+	const usableH = Math.max(1, H - pad * 2);
+	const k = Math.sqrt((usableW * usableH) / n) * 0.85;
+	const edgePairs: Array<[number, number]> = [];
+	for (const l of links) {
+		const a = index.get(l.src);
+		const b = index.get(l.dst);
+		if (a !== undefined && b !== undefined) edgePairs.push([a, b]);
+	}
+	const dxArr = new Array<number>(n).fill(0);
+	const dyArr = new Array<number>(n).fill(0);
+	let temp = Math.min(W, H) / 9;
+	for (let iter = 0; iter < iterations; iter += 1) {
+		dxArr.fill(0);
+		dyArr.fill(0);
+		// Repulsion (all pairs).
+		for (let i = 0; i < n; i += 1) {
+			for (let j = i + 1; j < n; j += 1) {
+				let dx = xs[i]! - xs[j]!;
+				let dy = ys[i]! - ys[j]!;
+				let dist = Math.hypot(dx, dy);
+				if (dist < 0.01) {
+					dx = ((i - j) % 7) + 0.1;
+					dy = ((i + j) % 5) + 0.1;
+					dist = Math.hypot(dx, dy);
+				}
+				const force = (k * k) / dist;
+				const ux = dx / dist;
+				const uy = dy / dist;
+				dxArr[i]! += ux * force;
+				dyArr[i]! += uy * force;
+				dxArr[j]! -= ux * force;
+				dyArr[j]! -= uy * force;
+			}
+		}
+		// Attraction (edges).
+		for (const [a, b] of edgePairs) {
+			let dx = xs[a]! - xs[b]!;
+			let dy = ys[a]! - ys[b]!;
+			let dist = Math.hypot(dx, dy);
+			if (dist < 0.01) {
+				dx = 0.1;
+				dy = 0.1;
+				dist = Math.hypot(dx, dy);
+			}
+			const force = (dist * dist) / k;
+			const ux = dx / dist;
+			const uy = dy / dist;
+			dxArr[a]! -= ux * force;
+			dyArr[a]! -= uy * force;
+			dxArr[b]! += ux * force;
+			dyArr[b]! += uy * force;
+		}
+		// Gentle gravity to the center keeps disconnected pieces on the board.
+		for (let i = 0; i < n; i += 1) {
+			dxArr[i]! += (cx - xs[i]!) * 0.035;
+			dyArr[i]! += (cy - ys[i]!) * 0.035;
+			const dl = Math.hypot(dxArr[i]!, dyArr[i]!);
+			if (dl > 0.0001) {
+				const step = Math.min(dl, temp) / dl;
+				xs[i]! += dxArr[i]! * step;
+				ys[i]! += dyArr[i]! * step;
+			}
+			xs[i] = Math.min(W - pad, Math.max(pad, xs[i]!));
+			ys[i] = Math.min(H - pad, Math.max(pad, ys[i]!));
+		}
+		temp *= 0.965;
+	}
+
+	// Collision pass: push any too-close pair apart so the dots stay clickable.
+	const clampX = (v: number) => Math.min(W - pad, Math.max(pad, v));
+	const clampY = (v: number) => Math.min(H - pad, Math.max(pad, v));
+	for (let pass = 0; pass < 120; pass += 1) {
+		let moved = false;
+		for (let i = 0; i < n; i += 1) {
+			for (let j = i + 1; j < n; j += 1) {
+				let dx = xs[i]! - xs[j]!;
+				let dy = ys[i]! - ys[j]!;
+				let dist = Math.hypot(dx, dy);
+				if (dist >= minSep) continue;
+				if (dist < 0.01) {
+					dx = ((i - j) % 7) + 0.1;
+					dy = ((i + j) % 5) + 0.1;
+					dist = Math.hypot(dx, dy);
+				}
+				const push = (minSep - dist) / 2 + 0.6;
+				const ux = dx / dist;
+				const uy = dy / dist;
+				xs[i] = clampX(xs[i]! + ux * push);
+				ys[i] = clampY(ys[i]! + uy * push);
+				xs[j] = clampX(xs[j]! - ux * push);
+				ys[j] = clampY(ys[j]! - uy * push);
+				moved = true;
+			}
+		}
+		if (!moved) break;
+	}
+
+	const positions = new Map<string, SwarmGraphPoint>();
+	included.forEach((node, i) => {
+		positions.set(node.id, { id: node.id, x: Math.round(xs[i]! * 10) / 10, y: Math.round(ys[i]! * 10) / 10 });
+	});
+	return { width: W, height: H, positions, nodes: included, edges: links };
 }

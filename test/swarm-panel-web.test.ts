@@ -5,6 +5,7 @@ import {
 	assetIdsToInput,
 	buildSwarmTree,
 	describeActivityStep,
+	layoutSwarmGraph,
 	buildLineageRows,
 	filterIntentNodes,
 	formatOutcomeBrief,
@@ -430,5 +431,56 @@ describe("buildSwarmTree", () => {
 		const tree = buildSwarmTree(nodes, [edge("origin", "derived_from", "i1")]);
 		const ids = tree.roots.map((r) => r.node.id);
 		assert.deepEqual(ids.sort(), ["i1", "orphan"]);
+	});
+});
+
+
+describe("layoutSwarmGraph", () => {
+	function edge(src: string, rel: EdgeRow["rel"], dst: string): EdgeRow {
+		return { id: `${src}-${rel}-${dst}`, run: "run-1", src, rel, dst, createdAt: 1 };
+	}
+
+	it("places every drawn node inside the board, deterministic, keeps dots apart and folds origin onto the goal", () => {
+		const nodes = [
+			mkNode({ id: "goal", num: 1, kind: "goal", state: "open", summary: "目标" }),
+			mkNode({ id: "origin", num: 2, kind: "fact", state: "origin", summary: "目标" }),
+			mkNode({ id: "i1", num: 3, kind: "intent", state: "done", summary: "意图一" }),
+			mkNode({ id: "f1", num: 4, kind: "fact", state: "confirmed", summary: "事实一" }),
+			mkNode({ id: "v1", num: 5, kind: "finding", state: "confirmed", summary: "漏洞一" }),
+			mkNode({ id: "i2", num: 6, kind: "intent", state: "running", summary: "意图二" }),
+			mkNode({ id: "h1", num: 7, kind: "hint", state: "active", summary: "提示" }),
+			mkNode({ id: "i3", num: 8, kind: "intent", state: "deleted", summary: "已删除" }),
+		];
+		const edges = [
+			edge("origin", "derived_from", "i1"),
+			edge("i1", "yields", "f1"),
+			edge("i1", "yields", "v1"),
+			edge("f1", "derived_from", "i2"),
+		];
+		const layout = layoutSwarmGraph(nodes, edges);
+		assert.equal(layout.nodes.length, 5, "hint, deleted and origin fact are not drawn");
+		assert.equal(layout.positions.size, 5);
+		for (const n of layout.nodes) {
+			assert.ok(n.id !== "origin" && n.id !== "h1" && n.id !== "i3");
+			const p = layout.positions.get(n.id);
+			assert.ok(p, `position for ${n.id}`);
+			assert.ok(p.x >= 0 && p.x <= layout.width && p.y >= 0 && p.y <= layout.height);
+		}
+		// origin-fact derivation edge is re-attached to the goal
+		assert.ok(layout.edges.some((e) => e.src === "goal" && e.dst === "i1"));
+		assert.ok(!layout.edges.some((e) => e.src === "origin"));
+		// every pair of dots keeps a clickable distance
+		const pts = [...layout.positions.values()];
+		for (let i = 0; i < pts.length; i += 1) {
+			for (let j = i + 1; j < pts.length; j += 1) {
+				const d = Math.hypot(pts[i]!.x - pts[j]!.x, pts[i]!.y - pts[j]!.y);
+				assert.ok(d >= 30, `dots too close: ${d}`);
+			}
+		}
+		const again = layoutSwarmGraph(nodes, edges);
+		for (const [id, p] of layout.positions) {
+			const q = again.positions.get(id);
+			assert.deepEqual(q, p, "layout is deterministic");
+		}
 	});
 });

@@ -155,3 +155,27 @@ function StepItem({ display }: { readonly display: ActivityStepDisplay }) {
 		</li>
 	);
 }
+
+/** Reusable steps timeline list (used by the graph detail card as well as the full steps view). */
+export function StepsTimeline({
+	steps,
+	nodes,
+	className,
+}: {
+	readonly steps: readonly ActivityRow[];
+	readonly nodes: readonly NodeRow[];
+	readonly className?: string;
+}) {
+	const nodesById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+	return (
+		<ol
+			className={className ?? styles.stepsList}
+			data-cyber="graph-steps-list"
+			style={{ maxHeight: className ? 260 : undefined }}
+		>
+			{steps.map((step) => (
+				<StepItem key={step.id || step.seq} display={describeActivityStep(step, nodesById)} />
+			))}
+		</ol>
+	);
+}
