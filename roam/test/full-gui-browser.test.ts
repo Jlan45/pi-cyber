@@ -246,6 +246,78 @@ rl.on("line", (line) => {
 	const reportFiles = readdirSync(reportsDir).filter((f) => f.endsWith(".md"));
 	assert.ok(reportFiles.length > 0, `report markdown written on disk: ${reportFiles.join(",")}`);
 
+	// 6. Swarm dual-graph console via real browser clicks (pause -> manual intent in frontier -> detail -> stop -> export).
+	await browser.click('[data-cyber-tab="swarm"]');
+	await waitUntil(browser, `!!document.querySelector('[data-cyber="graph-goal-input"]')`, "swarm graph goal input");
+	await typeIntoField(browser, '[data-cyber="graph-goal-input"]', "E2E 双图路径遍历测试");
+	await waitUntil(
+		browser,
+		`(() => { const b = document.querySelector('[data-cyber="graph-start-btn"]'); return b && !b.disabled; })()`,
+		"swarm start enabled",
+	);
+	await browser.click('[data-cyber="graph-start-btn"]');
+	await waitUntil(
+		browser,
+		`(() => { const b = document.querySelector('[data-cyber="graph-pause-btn"]'); return b && !b.disabled && document.body.textContent?.includes("运行中"); })()`,
+		"swarm started and visible",
+		30_000,
+	);
+	await browser.click('[data-cyber="graph-pause-btn"]');
+	await waitUntil(browser, `document.body.textContent?.includes("已暂停")`, "swarm paused via GUI button", 30_000);
+
+	const manualSummary = "E2E手动路径：验证鉴权与越权分支";
+	await typeIntoField(browser, '[data-cyber="graph-manual-intent-input"]', manualSummary);
+	await waitUntil(
+		browser,
+		`(() => { const b = document.querySelector('[data-cyber="graph-manual-intent-btn"]'); return b && !b.disabled; })()`,
+		"manual intent button enabled",
+	);
+	await browser.click('[data-cyber="graph-manual-intent-btn"]');
+	await waitUntil(
+		browser,
+		`Array.from(document.querySelectorAll('[data-cyber="graph-intent-row"]')).some(r => r.textContent?.includes(${JSON.stringify(manualSummary)}))`,
+		"manual intent appears in frontier list while paused",
+		20_000,
+	);
+	await browser.screenshot(join(tempRoot, "03-swarm-graph-frontier.png"));
+
+	await browser.evaluate(`(() => {
+		const rows = Array.from(document.querySelectorAll('[data-cyber="graph-intent-row"]'));
+		const row = rows.find(r => r.textContent?.includes(${JSON.stringify(manualSummary)}));
+		const btn = row?.querySelector('[data-cyber="graph-intent-detail"]');
+		if (btn) btn.click();
+		return !!btn;
+	})()`);
+	await waitUntil(
+		browser,
+		`!!document.querySelector('[data-cyber="graph-intent-detail-panel"]')`,
+		"intent detail panel opened",
+	);
+	await browser.click('[data-cyber="graph-detail-close"]');
+
+	await browser.click('[data-cyber="graph-stop-btn"]');
+	await waitUntil(
+		browser,
+		`document.body.textContent?.includes("已终止") || document.body.textContent?.includes("已停止")`,
+		"swarm stopped via GUI",
+		30_000,
+	);
+
+	await browser.click('[data-cyber="graph-subtab-export"]');
+	await waitUntil(
+		browser,
+		`(() => { const b = document.querySelector('[data-cyber="graph-export-btn"]'); return b && !b.disabled; })()`,
+		"export button enabled",
+		15_000,
+	);
+	await browser.click('[data-cyber="graph-export-btn"]');
+	await waitUntil(
+		browser,
+		`(document.querySelector('[data-cyber="graph-export-preview"]')?.value || "").includes(${JSON.stringify(manualSummary)})`,
+		"exported markdown preview contains the recorded intent",
+		30_000,
+	);
+
 	const details = await browser.evaluate<string[]>("window.__chordErrors || []");
 	assert.equal(
 		browser.errors.length,

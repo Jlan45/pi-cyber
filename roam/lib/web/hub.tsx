@@ -338,7 +338,13 @@ export function CyberHubView({
 				) : null}
 				{tab === "ledger" ? <LedgerPanel held={held} /> : null}
 				{tab === "mcp" ? <McpPanel held={held} /> : null}
-				{tab === "swarm" ? <SwarmPanel held={held} presetRequest={presetRequest} /> : null}
+				{tab === "swarm" ? (
+					<SwarmPanel
+						held={held}
+						presetRequest={presetRequest}
+						{...(session ? { session: String(session) } : {})}
+					/>
+				) : null}
 			</div>
 
 			{!inModal ? (

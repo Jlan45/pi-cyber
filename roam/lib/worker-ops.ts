@@ -1,54 +1,29 @@
-// Background GUI operation runner: executes queued GUI ops (MCP lifecycle, swarm control) directly on the session
-// worker without an orchestrator model turn, and projects bounded plain-JSON view models back via applyWorkerReport.
+// Background GUI operation runner: executes queued GUI MCP ops on the session worker and delegates
+// legacy queued swarm.* ops to the single Server graph engine (never spawns swarm workers itself).
 
-import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
-import type { Context } from "@earendil-works/pi-roam/v1";
-import {
-	conversationId,
-	conversationKey,
-	type InputAuthor,
-	type LocationInput,
-} from "@earendil-works/pi-roam/v1/harness";
-import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
+import type { Context, SessionId } from "@earendil-works/pi-roam/v1";
+import type { LocationInput } from "@earendil-works/pi-roam/v1/harness";
+import { chord, type ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { CyberGuiData, CyberStateData, McpServerView, SwarmBoardView, WorkerGuiReport } from "../contract.ts";
-import { cyberPlugin } from "../plugin.ts";
-import type { EnvBlackboard } from "./blackboard-env.ts";
-import { BOARD_NAMESPACE } from "./blackboard-tools.ts";
-import { buildRoamWorkerPrompt, getRoleMeta, isValidRoleForMode } from "./core/role-core.ts";
-import { formatScopePromptSection } from "./core/scope-core.ts";
 import { type CyberHeld, withCyberEdit } from "./cyber-access.ts";
+import { CyberEngineRpc } from "./graph/contracts.ts";
 import {
 	type McpOpPayload,
 	OP,
 	type SwarmCancelPayload,
 	type SwarmDirectivePayload,
 	type SwarmDispatchPayload,
-	type SwarmProposalPayload,
 	type SwarmRefreshPayload,
 } from "./op-types.ts";
-import type { SwarmRoamRuntime, SwarmRunRecord, SwarmWorkerBinding } from "./swarm-runtime.ts";
+import type { SwarmRoamRuntime } from "./swarm-runtime.ts";
 import { resolveToolPathsEnv } from "./tool-paths-env.ts";
 import type { CyberToolConfig } from "./tool-templates.ts";
 import { mcpNamespaceFor } from "./tool-templates.ts";
 import { findReverseToolConfigIn, loadToolConfigsEnv, pickTarget } from "./tools-reverse.ts";
 
-type ConversationIdParam = Parameters<OpenHarness["durable"]["conversation"]>[0];
-type SubmissionIdParam = Parameters<OpenHarness["durable"]["submission"]>[0];
-type RootHandle = Awaited<ReturnType<OpenHarness["durable"]["root"]>>;
-type RootAgent = Awaited<ReturnType<RootHandle["agent"]>>;
 const LOOP_SLEEP_MS = 800;
-const LIVE_SWARM_SYNC_MS = 1500;
-
-const BOARD_USAGE = [
-	"【黑板协作方式（在 Code Mode 脚本内调用）】",
-	`通过命名空间 ${BOARD_NAMESPACE} 调用（如 tools.${BOARD_NAMESPACE}__board_post({ ... })，先用 api("${BOARD_NAMESPACE}") 查看签名）：`,
-	"- board_post({ kind: 'fact'|'lead'|'proposal', topic, summary, key?, data?, confidence?, evidence_ref?, next_action?, target_role?, action?, target?, rationale? })",
-	"- board_claim({ resource_key, ttl_sec?, note? }) / board_release({ resource_key, outcome? })",
-	"- board_query({ topic?, key?, types?, since_seq?, limit? }) / board_delta({ topics? })",
-	"重要中间结论写入黑板；你的最终文本答复会作为汇报显示在 GUI 蜂群面板上。",
-].join("\n");
 
 export interface WorkerGuiOpsDeps {
 	runtime: SwarmRoamRuntime;
@@ -108,27 +83,6 @@ function parsePayload<T>(raw: string): T {
 	} catch {
 		return {} as T;
 	}
-}
-
-function lastAssistantText(messages: unknown): string {
-	if (!Array.isArray(messages)) return "";
-	for (let i = messages.length - 1; i >= 0; i -= 1) {
-		const m = messages[i] as { role?: unknown; content?: unknown } | null;
-		if (!m || m.role !== "assistant") continue;
-		if (typeof m.content === "string" && m.content.trim()) return m.content.trim();
-		if (Array.isArray(m.content)) {
-			const texts = m.content
-				.map((p) =>
-					p && typeof p === "object" && typeof (p as { text?: unknown }).text === "string"
-						? (p as { text: string }).text
-						: "",
-				)
-				.filter(Boolean);
-			const joined = texts.join("\n").trim();
-			if (joined) return joined;
-		}
-	}
-	return "";
 }
 
 async function resolveSessionEnv(open: OpenHarness, state: CyberStateData, context: Context): Promise<ExecutionEnv> {
@@ -271,91 +225,10 @@ function buildMcpServersView(
 	return rows;
 }
 
-function cachedBoard(runtime: SwarmRoamRuntime, run: SwarmRunRecord): EnvBlackboard | undefined {
-	return runtime.boards.get(`${run.workspaceDir}::${run.runId}`);
-}
-
-function pickSwarmRun(runtime: SwarmRoamRuntime, preferredRunId: string): SwarmRunRecord | undefined {
-	if (preferredRunId) {
-		const hit = runtime.runs.get(preferredRunId);
-		if (hit) return hit;
-	}
-	if (runtime.lastRunId && runtime.runs.has(runtime.lastRunId)) return runtime.runs.get(runtime.lastRunId);
-	const all = [...runtime.runs.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-	return all.find((r) => r.status === "running") ?? all[0];
-}
-
-function projectSwarmBoard(_runtime: SwarmRoamRuntime, run: SwarmRunRecord, board?: EnvBlackboard): SwarmBoardView {
-	const snap = board?.getSnapshot();
-	const counts: Record<string, number> = {};
-	for (const w of run.workers.values()) counts[w.status] = (counts[w.status] ?? 0) + 1;
-	const summaryLines = [
-		`Run ${run.runId} [${run.status}] 目标: ${run.goal}`,
-		`Worker: 共 ${run.workers.size} (running=${counts.running ?? 0}, completed=${counts.completed ?? 0}, failed=${counts.failed ?? 0}, cancelled=${counts.cancelled ?? 0}, queued=${run.queue.length})`,
-	];
-	for (const w of [...run.workers.values()].slice(-12)) {
-		if (w.lastReport) summaryLines.push(`- ${w.workerId}: ${w.lastReport.slice(0, 240)}`);
-	}
-	return {
-		runId: run.runId.slice(0, 120),
-		goal: run.goal.slice(0, 2000),
-		status: run.status.slice(0, 32),
-		updatedAt: "",
-		workers: [...run.workers.values()].slice(-50).map((w) => ({
-			workerId: w.workerId.slice(0, 120),
-			conversationId: String(w.conversationId ?? "").slice(0, 120),
-			role: String(w.role).slice(0, 128),
-			title: String(w.title).slice(0, 500),
-			status: (w.status === "starting" ? "running" : w.status).slice(0, 32),
-			report: String(w.lastReport || "").slice(0, 4000),
-		})),
-		facts: (snap?.facts ?? []).slice(-150).map((f) => ({
-			seq: f.seq,
-			key: String(f.key ?? "").slice(0, 500),
-			summary: String(f.summary ?? "").slice(0, 4000),
-			conflict: Boolean(f.conflict),
-			confirmations: Math.max(1, Math.round(f.confirmations || 1)),
-			author: String(f.author ?? "").slice(0, 200),
-		})),
-		leads: (snap?.leads ?? []).slice(-100).map((l) => ({
-			seq: l.seq,
-			priority: String(l.priority ?? "normal").slice(0, 32),
-			targetRole: String(l.targetRole ?? "").slice(0, 128),
-			summary: String(l.summary ?? "").slice(0, 4000),
-			nextAction: String(l.nextAction ?? "").slice(0, 4000),
-		})),
-		proposals: (snap?.proposals ?? []).slice(-100).map((p) => ({
-			seq: p.seq,
-			status: String(p.status ?? "pending").slice(0, 32),
-			action: String(p.action ?? "").slice(0, 200),
-			target: String(p.target ?? "").slice(0, 1000),
-			rationale: String(p.rationale ?? "").slice(0, 4000),
-			author: String(p.author ?? "").slice(0, 200),
-		})),
-		summaryText: summaryLines.join("\n").slice(0, 29000),
-	};
-}
-
-function stableBoardJson(view: SwarmBoardView): string {
-	return JSON.stringify({ ...view, updatedAt: "" });
-}
-
 export function startWorkerGuiOpsLoop(deps: WorkerGuiOpsDeps): void {
 	const { runtime, sessionHarnessReg, effectContext, getHeld, isDisposed } = deps;
-	const stopped = false;
-	let selectedRunId = runtime.lastRunId || "";
-	let lastSwarmStable = "";
-	let lastLiveSyncAt = 0;
 	let initialMcpSynced = false;
-	let rootModelCache: { agent: RootAgent; at: number } | undefined;
-
-	const pluginAuthor: InputAuthor = {
-		kind: "plugin",
-		plugin: cyberPlugin.name as Extract<InputAuthor, { kind: "plugin" }>["plugin"],
-		name: "cyber-gui",
-	};
-
-	const alive = () => !stopped && !isDisposed() && !effectContext.abortSignal?.aborted;
+	const alive = () => !isDisposed() && !effectContext.abortSignal?.aborted;
 
 	const report = async (held: CyberHeld, partial: WorkerGuiReport): Promise<boolean> => {
 		if (!alive()) return false;
@@ -373,211 +246,6 @@ export function startWorkerGuiOpsLoop(deps: WorkerGuiOpsDeps): void {
 			effectContext,
 			async (ref) => JSON.parse(JSON.stringify({ cyber: ref.cyber.value, gui: ref.gui.value })) as GuiSnapshot,
 		);
-
-	const pushSwarmView = async (
-		held: CyberHeld,
-		preferredRunId: string,
-		opts?: { force?: boolean; extra?: Partial<WorkerGuiReport>; board?: EnvBlackboard },
-	): Promise<SwarmBoardView | undefined> => {
-		const run = pickSwarmRun(runtime, preferredRunId || selectedRunId);
-		if (!run) return undefined;
-		if (run.runId) selectedRunId = run.runId;
-		const board = opts?.board ?? cachedBoard(runtime, run);
-		const view = projectSwarmBoard(runtime, run, board);
-		const stable = stableBoardJson(view);
-		if (!opts?.force && stable === lastSwarmStable && !opts?.extra) return view;
-		view.updatedAt = new Date().toISOString();
-		lastSwarmStable = stable;
-		await report(held, { ...(opts?.extra ?? {}), swarmBoard: view });
-		return view;
-	};
-
-	const rootAgent = async (open: OpenHarness) => {
-		if (rootModelCache && Date.now() - rootModelCache.at < 30_000) return rootModelCache.agent;
-		const root = await open.durable.root(effectContext);
-		const agent = await root.agent(effectContext);
-		rootModelCache = { agent, at: Date.now() };
-		return agent;
-	};
-
-	const spawnGuiWorker = async (
-		open: OpenHarness,
-		run: SwarmRunRecord,
-		binding: SwarmWorkerBinding,
-		state: CyberStateData,
-	): Promise<void> => {
-		const meta = isValidRoleForMode(run.mode, binding.role)
-			? getRoleMeta(run.mode, binding.role as never)
-			: undefined;
-		const scopeText =
-			run.mode === "pentest"
-				? formatScopePromptSection({
-						engagement: state.engagementName,
-						authorization: state.authorization,
-						in_scope: state.inScope,
-						out_of_scope: state.outOfScope,
-						notes: state.scopeNotes,
-						noise_profile: state.noiseProfile,
-						enforcement: state.enforcement,
-						allow_always: state.allowAlways,
-					})
-				: undefined;
-		const systemPrompt = buildRoamWorkerPrompt({
-			mode: run.mode,
-			role: binding.role,
-			title: binding.title,
-			instructions: `${meta?.instructions ?? ""}\n任务说明：${binding.prompt}`.trim(),
-			workspaceDir: run.workspaceDir,
-			...(scopeText ? { scopeText } : {}),
-			...(binding.subScope ? { subScope: binding.subScope } : {}),
-			...(binding.targetName ? { targetName: binding.targetName } : {}),
-			...(binding.focusArea ? { focusArea: binding.focusArea } : {}),
-			boardHint: BOARD_USAGE,
-		});
-		const text = [
-			`[SWARM RUN ${run.runId}] 总目标: ${run.goal}`,
-			systemPrompt,
-			BOARD_USAGE,
-			"请立即开始你的子任务，完成后输出精炼结论作为本次汇报。",
-		].join("\n\n");
-
-		const baseAgent = await rootAgent(open);
-		const conv = await open.durable.createConversation(
-			{
-				ownership: { kind: "ownerless" },
-				agent: {
-					...(baseAgent.model ? { model: baseAgent.model } : {}),
-					thinkingLevel: baseAgent.thinkingLevel ?? "medium",
-					...(binding.maxTurns ? { maxTurns: binding.maxTurns } : {}),
-				},
-			},
-			effectContext,
-		);
-		binding.guiOwned = true;
-		runtime.registerConversation(String(conv.id), binding);
-		const subId = await open.submit(
-			conversationKey(conv.id),
-			{ text, requestId: randomUUID(), author: pluginAuthor },
-			effectContext,
-		);
-		binding.submissionId = String(subId);
-		binding.status = "running";
-	};
-
-	const activeWorkerCount = (run: SwarmRunRecord): number =>
-		[...run.workers.values()].filter((w) => w.status === "starting" || w.status === "running").length;
-
-	const pumpGuiQueues = async (open: OpenHarness, state: CyberStateData): Promise<boolean> => {
-		let changed = false;
-		for (const run of runtime.runs.values()) {
-			if (!runtime.guiRunIds.has(run.runId) || run.status !== "running") continue;
-			while (
-				run.status === "running" &&
-				activeWorkerCount(run) < run.maxConcurrency &&
-				run.queue.length > 0 &&
-				alive()
-			) {
-				const nextId = run.queue.shift();
-				if (!nextId) break;
-				const binding = run.workers.get(nextId);
-				if (!binding || binding.status !== "queued") continue;
-				binding.status = "starting";
-				changed = true;
-				try {
-					await spawnGuiWorker(open, run, binding, state);
-				} catch (err) {
-					binding.status = "failed";
-					binding.lastReport = `启动 worker 失败: ${errorText(err)}`;
-				}
-			}
-		}
-		return changed;
-	};
-
-	const refreshDurableWorkers = async (open: OpenHarness): Promise<void> => {
-		for (const run of runtime.runs.values()) {
-			for (const w of run.workers.values()) {
-				const active = w.status === "running" || w.status === "starting";
-				if (w.guiOwned && w.submissionId && active) {
-					try {
-						const sub = await open.durable.submission(
-							w.submissionId as unknown as SubmissionIdParam,
-							effectContext,
-						);
-						const rec = sub ? await sub.status(effectContext) : undefined;
-						if (w.conversationId) {
-							const conv = await open.durable.conversation(
-								conversationId(w.conversationId as never),
-								effectContext,
-							);
-							if (conv) {
-								const view = await conv.context(effectContext);
-								const txt = lastAssistantText((view as { messages?: unknown }).messages);
-								if (txt) w.lastReport = txt.slice(0, 4000);
-							}
-						}
-						if (rec?.status === "done") {
-							w.status = "completed";
-							if (!w.lastReport) w.lastReport = "(worker 已完成，未返回文本摘要)";
-						} else if (rec?.status === "unanswered") {
-							const recAny = rec as unknown as { reason?: string; detail?: unknown };
-							const reasonText = `${recAny.reason ?? ""} ${JSON.stringify(recAny.detail ?? "")}`;
-							w.status =
-								w.status === "cancelled" || /abort|cancel|stop/i.test(reasonText) ? "cancelled" : "failed";
-							if (!w.lastReport) w.lastReport = recAny.reason || "worker 未答复结束";
-						}
-					} catch {
-						// Transient read failure: keep last known worker state.
-					}
-				} else if (!w.guiOwned && w.conversationId && active) {
-					try {
-						const conv = await open.durable.conversation(
-							conversationId(w.conversationId as never),
-							effectContext,
-						);
-						if (conv) {
-							const view = await conv.context(effectContext);
-							const txt = lastAssistantText((view as { messages?: unknown }).messages);
-							if (txt && txt !== w.lastReport) w.lastReport = txt.slice(0, 4000);
-						}
-					} catch {
-						// Keep last report for LLM-spawned worker on transient errors.
-					}
-				}
-			}
-
-			if (
-				runtime.guiRunIds.has(run.runId) &&
-				run.status === "running" &&
-				run.queue.length === 0 &&
-				run.workers.size > 0 &&
-				activeWorkerCount(run) === 0
-			) {
-				const ws = [...run.workers.values()];
-				run.status = ws.some((w) => w.status === "completed")
-					? "completed"
-					: ws.every((w) => w.status === "cancelled")
-						? "cancelled"
-						: "failed";
-				run.finishedAt = new Date().toISOString();
-			}
-		}
-	};
-
-	const boardFor = async (
-		open: OpenHarness,
-		run: SwarmRunRecord,
-		state: CyberStateData,
-	): Promise<EnvBlackboard | undefined> => {
-		const cached = cachedBoard(runtime, run);
-		if (cached) return cached;
-		try {
-			const env = await resolveSessionEnv(open, state, effectContext);
-			return await runtime.board(env, run.workspaceDir, run.runId, effectContext);
-		} catch {
-			return undefined;
-		}
-	};
 
 	const handleMcpOp = async (
 		held: CyberHeld,
@@ -761,254 +429,97 @@ export function startWorkerGuiOpsLoop(deps: WorkerGuiOpsDeps): void {
 		return true;
 	};
 
-	const handleSwarmDispatch = async (
+	const engineRpc = async (methodName: string, args: Record<string, unknown>) => {
+		const sessionId = String(getHeld()?.workspace ?? "");
+		if (!sessionId) throw new Error("当前会话尚无 Cyber 工作区，无法定位服务端引擎");
+		return chord(async (c) => {
+			const rpc = await c.get(CyberEngineRpc, { session: sessionId as SessionId });
+			const fn = (rpc as unknown as Record<string, (a: unknown, ctx: unknown) => Promise<unknown>>)[methodName];
+			if (!fn) throw new Error(`CyberEngineRpc 缺少方法 ${methodName}`);
+			return fn(args, c);
+		}, effectContext);
+	};
+
+	// Legacy queued swarm.* ops are pure delegations to the single Server graph engine (no second spawn path).
+	const delegateLegacySwarmOp = async (
 		held: CyberHeld,
-		open: OpenHarness,
-		snap: GuiSnapshot,
-		op: { id: string; payload: string },
+		op: GuiSnapshot["gui"]["pendingOps"][number],
 	): Promise<void> => {
-		const state = snap.cyber;
-		const mode = state.mode;
-		if (mode !== "pentest" && mode !== "reverse") {
+		const snap = await readSnapshot(held);
+		if (op.kind === OP.swarmDispatch) {
+			const payload = parsePayload<SwarmDispatchPayload>(op.payload);
+			const tasks = payload.tasks ?? [];
+			const summaries = tasks.map((t) => (t.prompt || t.title || "").trim()).filter(Boolean);
+			let runId = "";
+			const activeSnap = await engineRpc("status", {});
+			const activeList = Array.isArray(activeSnap) ? (activeSnap as Array<{ runId: string; status: string }>) : [];
+			const activeRunId = activeList.find((r) => r.status === "running")?.runId;
+			if (activeRunId) {
+				runId = activeRunId;
+				for (const summary of summaries) await engineRpc("addIntent", { runId, summary });
+			} else {
+				const goal = payload.goal?.trim() || summaries[0] || "Cyber swarm engagement";
+				const started = (await engineRpc("startRun", {
+					input: {
+						goal,
+						mode: snap.cyber.mode === "reverse" ? "reverse" : "pentest",
+						maxWorkers: payload.maxConcurrency ?? 3,
+						seedIntents: summaries.map((summary) => ({ summary })),
+					},
+				})) as { runId?: string };
+				runId = String(started.runId ?? "");
+			}
+			const board: SwarmBoardView = {
+				...snap.gui.swarmBoard,
+				runId,
+				goal: payload.goal || snap.gui.swarmBoard.goal,
+				status: "running",
+			};
 			await report(held, {
 				doneOpIds: [op.id],
-				notice: makeNotice("请先进入 pentest 或 reverse 模式再派发蜂群", "error"),
+				swarmBoard: board,
+				notice: makeNotice(`已交由服务端双图引擎执行（run ${runId || "已创建"}）`, "ok"),
 			});
 			return;
 		}
-		const payload = parsePayload<SwarmDispatchPayload>(op.payload);
-		const tasks = Array.isArray(payload.tasks) ? payload.tasks.slice(0, 50) : [];
-		if (!payload.goal?.trim() || tasks.length === 0) {
-			await report(held, { doneOpIds: [op.id], notice: makeNotice("蜂群派发需要 goal 和至少一个 task", "error") });
-			return;
-		}
-		const env = await resolveSessionEnv(open, state, effectContext);
-		const wsDir = state.workspaceDir || env.cwd;
-		const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
-		const runId = `swarm-${stamp}-${Math.random().toString(36).slice(2, 6)}`;
-		const maxConcurrency = Math.min(
-			5,
-			Math.max(1, Math.round(payload.maxConcurrency ?? snap.gui.swarmSettings.maxConcurrency ?? 3)),
-		);
-		const run: SwarmRunRecord = {
-			runId,
-			goal: payload.goal,
-			mode,
-			workspaceDir: wsDir,
-			status: "running",
-			maxConcurrency: mode === "pentest" && state.noiseProfile === "quiet" ? 1 : maxConcurrency,
-			workers: new Map(),
-			queue: [],
-			startedAt: new Date().toISOString(),
-		};
-		runtime.runs.set(runId, run);
-		runtime.guiRunIds.add(runId);
-		runtime.lastWorkspaceDir = wsDir;
-		runtime.lastRunId = runId;
-		selectedRunId = runId;
-
-		const board = await runtime.board(env, wsDir, runId, effectContext);
-		await board.postDirective({
-			author: "coordinator",
-			message: `本次蜂群总目标: ${payload.goal}`,
-			topic: "goal",
-			priority: "high",
-		});
-
-		const roleCounts = new Map<string, number>();
-		for (const t of tasks) {
-			const role = String(t.role || "worker").trim();
-			const n = (roleCounts.get(role) ?? 0) + 1;
-			roleCounts.set(role, n);
-			const cleanRole = role.replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 30) || "worker";
-			let workerId = `${cleanRole}-${n}`.slice(0, 40);
-			let suffix = 2;
-			while (run.workers.has(workerId)) workerId = `${cleanRole}-${n}-${suffix++}`.slice(0, 40);
-			const subScope = t.subScopeText
-				? t.subScopeText
-						.split(/[\n,;]+/)
-						.map((s) => s.trim())
-						.filter(Boolean)
-				: undefined;
-			const binding: SwarmWorkerBinding = {
-				workerId,
-				agentName: workerId,
-				role,
-				mode,
-				runId,
-				subscribedTopics: isValidRoleForMode(mode, role)
-					? [...getRoleMeta(mode, role as never).defaultTopics]
-					: ["*"],
-				title: String(t.title || role).slice(0, 500),
-				prompt: String(t.prompt || ""),
-				timeoutSec: 180,
-				status: "queued",
-				lastReport: "",
-				guiOwned: true,
-				...(subScope && subScope.length > 0 ? { subScope } : {}),
-				...(t.targetName ? { targetName: t.targetName } : {}),
-				...(t.focusArea ? { focusArea: t.focusArea } : {}),
-			};
-			run.workers.set(workerId, binding);
-			run.queue.push(workerId);
-		}
-
-		await pumpGuiQueues(open, state);
-		await pushSwarmView(held, runId, {
-			force: true,
-			board,
-			extra: {
+		if (op.kind === OP.swarmCancel) {
+			const payload = parsePayload<SwarmCancelPayload>(op.payload);
+			const runId = payload.runId || snap.gui.swarmBoard.runId;
+			if (runId) await engineRpc("runControl", { runId, action: "stop" });
+			await report(held, {
 				doneOpIds: [op.id],
-				notice: makeNotice(`已直接派发蜂群 ${runId}（${run.workers.size} 个 worker，无编排模型回合）`),
-			},
-		});
-	};
-
-	const handleSwarmCancel = async (
-		held: CyberHeld,
-		open: OpenHarness,
-		snap: GuiSnapshot,
-		op: { id: string; payload: string },
-	): Promise<void> => {
-		const payload = parsePayload<SwarmCancelPayload>(op.payload);
-		const run = pickSwarmRun(runtime, payload.runId || selectedRunId);
-		if (!run) {
-			await report(held, { doneOpIds: [op.id], notice: makeNotice("没有可取消的蜂群运行", "info") });
+				...(runId
+					? { swarmBoard: { ...snap.gui.swarmBoard, status: "cancelled" as SwarmBoardView["status"] } }
+					: {}),
+				notice: makeNotice("已请求服务端引擎终止蜂群任务"),
+			});
 			return;
 		}
-		selectedRunId = run.runId;
-		const board = await boardFor(open, run, snap.cyber);
-		const targets = [...run.workers.values()].filter(
-			(w) =>
-				(w.status === "running" || w.status === "starting" || w.status === "queued") &&
-				(!payload.workerId || w.workerId === payload.workerId),
-		);
-		for (const w of targets) {
-			if (w.conversationId) {
-				try {
-					const conv = await open.durable.conversation(
-						conversationId(w.conversationId as never) as ConversationIdParam,
-						effectContext,
-					);
-					if (conv) {
-						await Promise.race([conv.abort(effectContext), abortableSleep(12_000, effectContext.abortSignal)]);
-					}
-				} catch {
-					// Still mark binding cancelled and release claims locally.
-				}
-			}
-			try {
-				await board?.releaseAllForWorker(w.workerId, "gui_cancelled");
-			} catch {
-				// Claim release best-effort.
-			}
-			w.status = "cancelled";
-			run.queue = run.queue.filter((id) => id !== w.workerId);
-		}
-		if (!payload.workerId || activeWorkerCount(run) === 0) {
-			run.status = "cancelled";
-			run.finishedAt = new Date().toISOString();
-		}
-		await pushSwarmView(held, run.runId, {
-			force: true,
-			...(board ? { board } : {}),
-			extra: {
+		if (op.kind === OP.swarmDirective) {
+			const payload = parsePayload<SwarmDirectivePayload>(op.payload);
+			const runId = payload.runId || snap.gui.swarmBoard.runId;
+			if (runId && payload.message) await engineRpc("addHint", { runId, text: payload.message });
+			await report(held, {
 				doneOpIds: [op.id],
 				notice: makeNotice(
-					`已取消 ${targets.length} 个 worker${payload.workerId ? `（${payload.workerId}）` : ""}`,
+					runId ? "已作为 hint 提示注入服务端 Planner" : "未找到运行中的蜂群 run",
+					runId ? "ok" : "error",
 				),
-			},
-		});
-	};
-
-	const handleSwarmDirective = async (
-		held: CyberHeld,
-		open: OpenHarness,
-		snap: GuiSnapshot,
-		op: { id: string; payload: string },
-	): Promise<void> => {
-		const payload = parsePayload<SwarmDirectivePayload>(op.payload);
-		const run = pickSwarmRun(runtime, payload.runId || selectedRunId);
-		if (!run || !payload.message?.trim()) {
+			});
+			return;
+		}
+		if (op.kind === OP.swarmRefresh) {
+			const payload = parsePayload<SwarmRefreshPayload>(op.payload);
+			const runId = payload.runId || snap.gui.swarmBoard.runId;
 			await report(held, {
 				doneOpIds: [op.id],
-				notice: makeNotice(!run ? "找不到目标蜂群 run" : "指令内容为空", "error"),
+				...(runId ? { swarmBoard: { ...snap.gui.swarmBoard, runId } } : {}),
 			});
 			return;
 		}
-		selectedRunId = run.runId;
-		const board = await boardFor(open, run, snap.cyber);
-		if (board) {
-			await board.postDirective({
-				author: "coordinator",
-				message: payload.message,
-				...(payload.targetWorker ? { targetWorker: payload.targetWorker } : {}),
-				...(payload.priority ? { priority: payload.priority } : {}),
-				topic: "directive",
-			});
-		}
-		const targets = [...run.workers.values()].filter(
-			(w) =>
-				(w.status === "running" || w.status === "starting") &&
-				(!payload.targetWorker || w.workerId === payload.targetWorker),
-		);
-		let pushed = 0;
-		for (const w of targets) {
-			if (!w.conversationId) continue;
-			try {
-				await open.submit(
-					conversationKey(conversationId(w.conversationId as never) as ConversationIdParam),
-					{
-						text: `[COORDINATOR DIRECTIVE] ${payload.message}`,
-						requestId: randomUUID(),
-						author: pluginAuthor,
-						whenBusy: "steer",
-					},
-					effectContext,
-				);
-				pushed += 1;
-			} catch {
-				// Per-worker push failure is non-fatal; directive is still on the board.
-			}
-		}
-		await pushSwarmView(held, run.runId, {
-			force: true,
-			...(board ? { board } : {}),
-			extra: {
-				doneOpIds: [op.id],
-				notice: makeNotice(`指令已写入黑板并推送给 ${pushed} 个运行中的 worker`),
-			},
-		});
-	};
-
-	const handleSwarmProposal = async (
-		held: CyberHeld,
-		open: OpenHarness,
-		snap: GuiSnapshot,
-		op: { id: string; payload: string },
-	): Promise<void> => {
-		const payload = parsePayload<SwarmProposalPayload>(op.payload);
-		const run = pickSwarmRun(runtime, payload.runId || selectedRunId);
-		if (!run) {
-			await report(held, { doneOpIds: [op.id], notice: makeNotice("找不到蜂群运行", "error") });
-			return;
-		}
-		selectedRunId = run.runId;
-		const board = await boardFor(open, run, snap.cyber);
-		if (!board) {
-			await report(held, { doneOpIds: [op.id], notice: makeNotice("黑板尚未就绪", "error") });
-			return;
-		}
-		const decision = payload.decision === "applied" ? "applied" : "rejected";
-		await board.updateProposalStatus(Number(payload.seq), decision);
-		await board.saveSnapshot();
-		await pushSwarmView(held, run.runId, {
-			force: true,
-			board,
-			extra: {
-				doneOpIds: [op.id],
-				notice: makeNotice(`提案 #${payload.seq} 已标记为 ${decision}`),
-			},
+		await report(held, {
+			doneOpIds: [op.id],
+			notice: makeNotice("黑板提案流程已由双图直接记录替代，请在 Swarm 图面板查看", "info"),
 		});
 	};
 
@@ -1026,30 +537,7 @@ export function startWorkerGuiOpsLoop(deps: WorkerGuiOpsDeps): void {
 				await handleMcpOp(held, open, snap, op);
 				return;
 			}
-			if (op.kind === OP.swarmDispatch) {
-				await handleSwarmDispatch(held, open, snap, op);
-				return;
-			}
-			if (op.kind === OP.swarmRefresh) {
-				const payload = parsePayload<SwarmRefreshPayload>(op.payload);
-				if (payload.runId) selectedRunId = payload.runId;
-				await refreshDurableWorkers(open);
-				await pushSwarmView(held, selectedRunId, { force: true, extra: { doneOpIds: [op.id] } });
-				return;
-			}
-			if (op.kind === OP.swarmCancel) {
-				await handleSwarmCancel(held, open, snap, op);
-				return;
-			}
-			if (op.kind === OP.swarmDirective) {
-				await handleSwarmDirective(held, open, snap, op);
-				return;
-			}
-			if (op.kind === OP.swarmProposal) {
-				await handleSwarmProposal(held, open, snap, op);
-				return;
-			}
-			await report(held, { doneOpIds: [op.id], notice: makeNotice(`未知 GUI 操作类型: ${op.kind}`, "error") });
+			await delegateLegacySwarmOp(held, op);
 		} catch (err) {
 			await report(held, {
 				doneOpIds: [op.id],
@@ -1093,25 +581,6 @@ export function startWorkerGuiOpsLoop(deps: WorkerGuiOpsDeps): void {
 		}
 
 		await processOneOp(held, open, snap);
-		if (!alive()) return;
-
-		// Periodic live swarm sync & queue pumping (keeps last finished run visible in GUI).
-		try {
-			const now = Date.now();
-			const hasRuns = runtime.runs.size > 0;
-			const boardSaysRunning = snap.gui.swarmBoard.status === "running";
-			if (hasRuns || boardSaysRunning) {
-				const pumped = await pumpGuiQueues(open, snap.cyber);
-				if (now - lastLiveSyncAt >= LIVE_SWARM_SYNC_MS) {
-					lastLiveSyncAt = now;
-					await refreshDurableWorkers(open);
-				}
-				if (hasRuns) await pushSwarmView(held, selectedRunId || snap.gui.swarmBoard.runId);
-				else if (pumped) await pushSwarmView(held, selectedRunId, { force: true });
-			}
-		} catch {
-			// Never let board sync errors stop the op loop.
-		}
 	};
 
 	void (async () => {

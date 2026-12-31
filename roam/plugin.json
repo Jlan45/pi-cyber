@@ -3,7 +3,7 @@
   "name": "jlan45.cyber",
   "version": "0.2.0",
   "title": "pi-cyber",
-  "description": "Cybersecurity engagements in Pi Roam: pentest and reverse workspaces, scope guardrails, evidence ledgers, reverse MCP lifecycle and blackboard-coordinated subagent swarms. Shares one core with the classic Pi package.",
+  "description": "Cybersecurity engagements in Pi and Pi Roam: pentest and reverse workspaces, scope guardrails, evidence ledgers, reverse MCP lifecycle and server-hosted dual-graph multi-agent swarms.",
   "icon": "search",
   "default": "on"
 }

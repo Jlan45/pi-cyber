@@ -1,6 +1,7 @@
 import type { Context } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import type { MachineProcess, MachineProcessStarter } from "@earendil-works/pi-roam/v1/worker/environments";
+import { defaultMcpGate } from "./graph/mcp-gateway.ts";
 import {
 	buildSpawnArgv,
 	type CyberToolConfig,
@@ -978,11 +979,13 @@ export class RoamMcpPool {
 			throw new Error(`MCP 工具服务器 "${server}" 未在运行（当前状态: ${current}），请先调用 start`);
 		}
 		const conn = entry.conn;
-		return sendRequest(conn, method, args, {
-			timeoutMs: entry.timeoutMs,
-			signal: context.abortSignal,
-			timeoutMessage: `${server} 调用 ${method} 超时（>${Math.round(entry.timeoutMs / 1000)}s）`,
-		});
+		const send = () =>
+			sendRequest(conn, method, args, {
+				timeoutMs: entry.timeoutMs,
+				signal: context.abortSignal,
+				timeoutMessage: `${server} 调用 ${method} 超时（>${Math.round(entry.timeoutMs / 1000)}s）`,
+			});
+		return method === "tools/call" ? defaultMcpGate.withPermit(server, send) : send();
 	}
 
 	async check(name: string, opts: RoamMcpCheckOptions, context: Context): Promise<string> {

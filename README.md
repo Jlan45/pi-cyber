@@ -184,13 +184,24 @@ pi -e ./extensions/pentest/index.ts
 | **目标与执行** | 添加目标（复制进 `targets/`）、设为当前逆向分析样本、移除登记（保留磁盘文件）；当前会话执行机器与目录展示及原生 `LocationPicker` 切换会话 location（`moveLocation`） |
 | **渗透台账** | 统计卡片（资产/范围内资产/已实证/候选/覆盖/缺口）、搜索过滤、子标签查看漏洞发现/资产清单/覆盖缺口；“刷新台账”直接读取工作区 JSON/JSONL；“生成 Markdown 报告”直接在工作区 `reports/` 生成报告并显示路径。漏洞卡片展开可看原文引证、5 轴证伪与核验问题，并有 **重新核验 / 标记误报 / 标记已修复 / 恢复候选** 一键按钮，直接落盘更新 `findings.json` |
 | **逆向工具 (MCP)** | 6 个内置工具（ghidra / ida-pro / rizin / jadx / apk / ipa）+ 自定义 MCP 卡片：显示状态徽章（stopped/starting/running/error/checking）、命名空间、工具数与样本目标；点击 **启动/停止/重载/诊断** 入队后台操作（立即显示进行中状态，完成后自动更新工具数与结果），“一键检查全部”依次健康检查全部工具并可在卡片中展开查看诊断报告与工具列表；上方可选默认分析样本；内置 **自定义 MCP 管理**（增删/启用开关/超时，保存同步 `.cyber/tools.json`）和 **工具路径配置编辑器**（保存同步 `.cyber/tool-paths.json`） |
-| **蜂群协同** | 并发数/默认模型/思考深度默认配置；4 套角色预设一键载入；任务草稿构建器（角色下拉、标题、提示词、子范围或焦点样本）+ **派发蜂群** 按钮（无需对话，后台直接在 Durable 会话里并行运行 worker）；实时运行监控（worker 状态与最新报告自动约 2 秒刷新，支持全部取消/单个取消/刷新状态与黑板）、指导指令下发框（广播或定向指定 worker），以及黑板 **事实（冲突高亮与确认数）/ 线索 / 提案（一键标记采纳或拒绝）** 三个子视图 |
+| **蜂群协同（双图引擎控制台）** | 目标/停止模式（默认穷尽路径 `exhaust_frontier`，可选 `goal_met`）/并发数/单意图轮数与超时/重试/心跳配置，启动、暂停、继续、排空停止、立即终止全部直接调服务端同一引擎；5 个子标签：**路径与意图**（各状态计数与筛选、手动直投方向、单意图暂停/继续/延续上下文重跑/全新会话重跑/终止、行内实时 steer 纠偏、详情与逐步 trace 查看）、**覆盖与资产**（ARTEX 口径覆盖进度条、未测资产清单、资产覆盖与 intent/fact 计数表）、**血缘链与计划**（goals 状态管理、向 Planner 发送 Hint 唤醒、共享 Todo 改状态、派生血缘链视图）、**过程检索与账本**（关键词搜索全部 worker 执行过程、查看对应意图 trace、近期认领/结算时间线）、**导出记录**（一键生成全量 Markdown 报告预览、下载 `.md`，同时镜像写入工作区 `reports/swarm-*.md`） |
 
-> 状态同步机制：纯文件/范围/台账操作由 `server.ts` 服务端 kind 方法直接通过 `reachMachine` 获取目标机器 `ExecutionEnv` 完成（并检查调用人对机器的 Use 权限）；MCP 池操作与蜂群控制通过写入 `gui.pendingOps` 队列，由 worker 后台循环 `worker-ops.ts` 执行后用 `applyWorkerReport` 写回 `gui` 状态切片，页面通过 `useHeld` 自动实时刷新。
+> 状态同步机制：纯文件/范围/台账操作由 `server.ts` 服务端 kind 方法直接通过 `reachMachine` 获取目标机器 `ExecutionEnv` 完成（并检查调用人对机器的 Use 权限）；MCP 池操作通过 `gui.pendingOps` 队列由 `worker-ops.ts` 执行并写回 `gui` 切片；**蜂群/图操作**直接调服务端持久引擎（`CyberSessionKind` v3 的 `graph*` 方法 → Server 单例 `CyberEngineControl`），Swarm 面板在激活任务时每 2 秒订阅式轮询持久快照并采用 `action.overlap` 支持安全并发读取。
+
+### Pi Roam 多 Agent 双图蜂群引擎（ARTEX 机制落地）
+
+Pi Roam 侧的蜂群参考 ARTEX 的图结构与推进模型重构，**保留并强化多 Agent 并行协同**，同时保证“尽可能遍历所有路径、且全部尝试都有账可查”：
+
+- **角色与协同闭环**：服务端按会话运行一个持久控制引擎（`CyberEngineControl`），管理 1 个 Planner 循环 + N 个 Worker 槽循环（`work#1..N`）。**Planner 只产意图不动手**（只有 13 个图规划/trace 检索工具，没有 bash/写产物工具）；**Worker 一次原子认领一条 intent** 去执行，收尾后状态入库并唤醒 Planner 进入下一轮。图写入、意图完成、人工 Hint 都会事件驱动唤醒 Planner（带 debounce 合并与定时心跳兜底）。
+- **双图与 anchors**：全局共享**资产图**（`root_domain / subdomain / ip / service / app / endpoint`，外加逆向 `binary / module / function`；规范 key 与去重由程序代码算，不靠 LLM 编 ID）+ 每个 run 独立的**探索图**（`fact / goal / intent / finding / hint` 节点，`derived_from / yields / proves / spawns` 边，根是一条 `origin` 事实）。新 intent 的 `parent_ids` 在代码里强制校验只能是 `fact`/`finding`（不填自动挂根事实）；`anchors` 表把意图/事实/漏洞多对多钉到资产上。**覆盖度**按 ARTEX 口径计算：授权范围内资产中被 confirmed fact 锚定的占比（光排队不算测过）。
+- **frontier 队列、防重与依赖顺序**：队列就是持久节点表里的 `state='open'` 意图，按 `priority DESC, num ASC` 在事务里原子认领。每条 intent 计算 `dedupKey` 并在代码层拒重活跃重复方向；意图入库前对锚点资产做 `scope` 硬门禁（越界资产直接拒单，不进队列）。串行攻击链由跨轮常驻的 `graph-todos`（Todo）记录，Planner 只派前置已满足的下一步；独立方向并行给多个 Worker。Worker 需要别人的过程观察时用 `cyber_graph_search_traces`（自动排除自己的意图）和 `cyber_graph_get_trace` 检索全库 trace。
+- **单意图持久会话与收尾状态机**：每条 intent 固定对应一个 Durable 会话（`instructions` 带持久角色标记，跨 worker 重启也能识别权限）；暂停退回 `open`、续跑和重试默认**复用原会话上下文**，也可在 GUI 选“全新会话重跑”。状态分得很清：`open / running / paused / done / blocked / exhausted / stopped / deleted`。撞 `max_turns` 或超时会先跑一轮 **wrap-up 收尾**把已拿到的发现写回再落 **`exhausted`**（不当成已覆盖完成）；外部错误重试超限落 **`blocked`**（带原因）；被目标达成或手动 kill 取消落 **`stopped`**（不污染为 blocked）。Worker 忘调 `submit_outcome` 引擎也会按写回计数与最后汇报自动生成 `outcome`；worker 主动声明 `ruled_out`（排除）会连同理由与证据路径合并进最终 `outcome`。
+- **停止模式与全部记录**：默认 `exhaust_frontier`（穷尽路径模式）——即使目标已 met 也不提前停，直到 frontier 抽干且 Planner 连续两轮提不出新方向才纯代码收敛 `done`；也可选 `goal_met`（`prove_goal` 一旦达成即标 `done` 并取消在跑意图落 `stopped`）。**正结果、负结果、未跑完、被中断的路径全部留在图里**，每条 `outcome` 都带 `traceStartSeq/traceEndSeq` 与证据路径；`afterTool` hook 100% 自动记录每一步工具调用和结果（大文本完整落到工作区 `evidence/traces/<runId>/<nodeId>/tool-*.log`，表中 `detailRef` 存路径），不依赖模型自觉写日志。
+- **人在环路与权限/并发护栏**：支持人工 `hint` 节点唤醒 Planner、单意图 `steer`（Durable `whenBusy: "steer"` 在下一步前送达）、`kill`、手动直投新方向（完成态任务可拉回运行）、goals/Todo 状态调整、重启恢复（引擎重启会把过期 `running` 租约退回 `open` 保留会话重派）。Worker 被代码级护栏禁止改 scope、禁止 `reverse_tool` 生命周期操作、禁止调用 `swarm_*` 控制工具；MCP 调用对 Worker 走**显式只读前缀白名单 + 修改黑名单双保险**，且 `RoamMcpPool` 的所有 `tools/call` 经过 `McpConcurrencyGate` 按 server 默认并发 1 公平串行排队（防止多 worker 并发打挂 IDA/Ghidra 共享数据库）。*说明：bash 字符串提取 host 的 scope 检查属于命令级辅助护栏（脚本/变量可绕过）；硬边界由 intent 入库锚点门禁、角色工具白名单以及执行机/网络 egress 层共同保证，强隔离场景建议在独立靶场机器或出口白名单代理下运行。*
 
 ### 经典交互（均保留兼容）
 
-在 Pi Roam 里仍然可以输入 `/cyber pentest`、`/cyber reverse ./app.apk`、`/cyber off`（输入框 `/` 补全也有提示），或用自然语言驱动 Agent 调用 `cyber_enter`、`cyber_off` 和各模式工具。需要人工审批时，越界命令确认与 `pentest_set_scope` 确认会以 **审批卡片 + Inbox 待办** 出现（中文 `zh-Hans` 与英文 `en` 文案均已内置，无语言回退告警）。Swarm 的 LLM `swarm_*` 工具仍走原生 Subagents；界面派发的 Swarm 则走 Durable 会话后台运行。
+在 Pi Roam 里仍然可以输入 `/cyber pentest`、`/cyber reverse ./app.apk`、`/cyber off`（输入框 `/` 补全也有提示），或用自然语言驱动 Agent 调用 `cyber_enter`、`cyber_off` 和各模式工具。需要人工审批时，越界命令确认与 `pentest_set_scope` 确认会以 **审批卡片 + Inbox 待办** 出现（中文 `zh-Hans` 与英文 `en` 文案均已内置，无语言回退告警）。LLM 的 `swarm_*` 工具（`swarm_start` / `swarm_status` / `swarm_add_intent` / `swarm_dispatch` / `swarm_directive` / `swarm_control` / `swarm_cancel`）只是服务端引擎 RPC（`CyberEngineRpc`）的薄封装，与 GUI 的 `graph*` 按钮**完全同源**，不存在第二套派发执行器。
 
 ### 架构对照速览
 
@@ -201,7 +212,7 @@ pi -e ./extensions/pentest/index.ts
 | 远程 SSH 执行 | `ssh2` 重写内置工具 | 原生 `pi.ssh.host` + 会话 `location` + `ExecutionEnv`（服务端 `reachMachine` 检查 Use 权限） |
 | Scope / Quiet 护栏 | `ctx.ui.confirm` 弹窗 | `ToolTask` `beforeTool` hook + 挂起 `Request`（`CyberBashApproval`）卡片/Inbox 审批 |
 | 逆向 MCP | `pi.registerMcpServer` | 会话级 `RoamMcpPool` 经 `MachineProcesses` 在会话机器启动 stdio 进程，以 `mcp__<server>` Code Mode 命名空间工具暴露 |
-| Swarm | `createAgentSession` worker | LLM 工具走内置 Subagents；GUI 派发走 Durable `createConversation` + `open.submit`（无需主编排对话）；共用 `BlackboardIndex` 黑板与护栏 hooks |
+| Swarm | `createAgentSession` worker + 文件黑板 | Server 单例 `CyberGraphEngine`（持久 Chord 表控制面）统一驱动 1 个 Planner 循环 + N 个 Worker 槽循环；每条意图独立持久 Durable 会话续跑（不依赖内置 subagents 插件），双图+anchors+全量 `afterTool` trace 落库，GUI 与 LLM 工具同一后端 |
 
 ## 开发
 

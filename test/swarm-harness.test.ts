@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, type Context } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import {
 	builtInPlugin,
@@ -16,9 +16,12 @@ import {
 	thingsStore,
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import { CyberGraphStore } from "../roam/lib/graph/contracts.ts";
+import type { NodeRow, RunRow } from "../roam/lib/graph/types.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const HARNESS_BUILTINS = [builtInPlugin("tools"), builtInPlugin("environments"), builtInPlugin("subagents")];
+// Deliberately NO builtInPlugin("subagents"): proves the unified engine runs its own multi-agent loops.
+const HARNESS_BUILTINS = [builtInPlugin("tools"), builtInPlugin("environments")];
 
 let t: TestServer | undefined;
 let h: TestHarness | undefined;
@@ -40,8 +43,33 @@ afterEach(async () => {
 	}
 });
 
-it("dispatches a subagent swarm run via built-in subagents, reads board, and cancels it from a top-level session", async () => {
-	tempRoot = mkdtempSync(join(tmpdir(), "pi-cyber-swarm-e2e-"));
+async function readGraph<T>(fn: (store: Record<string, (a: { input: unknown }, c: Context) => Promise<unknown>>, ctx: Context) => Promise<T>): Promise<T> {
+	assert.ok(t);
+	return t.host.root(async (ctx) => {
+		const store = (await ctx.get(CyberGraphStore, {})) as unknown as Record<
+			string,
+			(a: { input: unknown }, c: Context) => Promise<unknown>
+		>;
+		return fn(store, ctx as unknown as Context);
+	}, context);
+}
+
+async function poll<T>(label: string, ms: number, read: () => Promise<T>, ok: (v: T) => boolean): Promise<T> {
+	const deadline = Date.now() + ms;
+	let last: T | undefined;
+	while (Date.now() < deadline) {
+		last = await read();
+		if (ok(last)) return last;
+		await new Promise((r) => setTimeout(r, 300));
+	}
+	throw new Error(`Timed out waiting for ${label}; last=${JSON.stringify(last)?.slice(0, 1200)}`);
+}
+
+const spares = (n: number) =>
+	Array.from({ length: n }, (_, i) => fauxAssistantMessage([fauxText(`已完成方向核查 #${i}：无漏洞，记录并结束。`)]));
+
+it("LLM swarm_* tools and Server engine share one path: multi-agent run converges without subagents plugin", async () => {
+	tempRoot = mkdtempSync(join(tmpdir(), "pi-cyber-swarm-engine-e2e-"));
 	const wsDir = join(tempRoot, "rev-1");
 	stageRoot = mkdtempSync(join(tmpdir(), "pi-cyber-swarm-stage-"));
 	const staged = join(stageRoot, "pi-cyber");
@@ -68,38 +96,85 @@ it("dispatches a subagent swarm run via built-in subagents, reads board, and can
 		context,
 	);
 
-	// Enter reverse mode first.
 	h.respond([
 		fauxAssistantMessage([fauxToolCall("cyber_enter", { mode: "reverse", workspace_dir: wsDir })], { stopReason: "toolUse" }),
-		fauxAssistantMessage([fauxText("In reverse mode.")]),
+		fauxAssistantMessage([fauxText("已进入逆向模式")]),
 	]);
 	assert.equal((await h.ask("Enter reverse", context)).status, "done");
 
-	// Call each coordinator tool as the model's own direct tool call; give spare text responses in case a spawned
-// worker also requests from the shared faux queue.
-h.respond([
-  fauxAssistantMessage([fauxToolCall("swarm_dispatch", { goal: "swarm-e2e", max_concurrency: 1, tasks: [{ role: "triage-scout", title: "t", prompt: "noop" }] })], { stopReason: "toolUse" }),
-  fauxAssistantMessage([fauxText("Dispatched.")]),
-  fauxAssistantMessage([fauxText("Spare worker response 1.")]),
-  fauxAssistantMessage([fauxText("Spare worker response 2.")]),
-]);
-const rd = await h.ask("Dispatch one worker", context);
-assert.equal(rd.status, "done");
-const dText = h.results().map((r) => r.text).join("\n");
-assert.ok(dText.includes("Swarm Run:"), "dispatch produced a run: " + dText.slice(0, 600));
+	// 1) Main model calls swarm_start; engine starts Server planner loop + 2 worker slots on this session's worker.
+	h.respond([
+		fauxAssistantMessage([
+			fauxToolCall("swarm_start", {
+				goal: "统一引擎多 Agent 测试",
+				mode: "reverse",
+				max_workers: 2,
+				max_turns_per_intent: 4,
+				intent_timeout_seconds: 60,
+				seed_intents: ["分析导出函数鉴权逻辑", "还原字符串解密例程"],
+			}),
+		], { stopReason: "toolUse" }),
+		fauxAssistantMessage([fauxText("已启动蜂群引擎任务")]),
+		...spares(80),
+	]);
+	const r1 = await h.ask("启动蜂群", context);
+	assert.equal(r1.status, "done");
+	const toolTexts = h.results().map((r) => r.text).join("\n");
+	const m = /runId=([0-9a-zA-Z-]+)/.exec(toolTexts);
+	assert.ok(m?.[1], `swarm_start tool result contains runId: ${toolTexts.slice(0, 600)}`);
+	const runId = m[1];
 
-h.respond([
-  fauxAssistantMessage([fauxToolCall("swarm_blackboard", {})], { stopReason: "toolUse" }),
-  fauxAssistantMessage([fauxText("Read board.")]),
-  fauxAssistantMessage([fauxText("Spare 3.")]),
-]);
-const rb = await h.ask("Read board", context);
+	// 2) Without built-in subagents plugin, workers still execute real conversations, settle outcomes, and converge.
+	const finalRun = await poll("run converged to done", 60_000, async () => {
+		return readGraph(async (s, ctx) => {
+			const run = (await s.getRun!({ input: { runId } }, ctx)) as RunRow | null;
+			const nodes = (await s.listNodes!({ input: { runId, kind: "intent" } }, ctx)) as NodeRow[];
+			return { run, intents: nodes };
+		});
+	}, (v) => v.run?.status === "done" && v.intents.length === 2 && v.intents.every((n) => n.state === "done" || n.state === "blocked"));
 
-h.respond([
-  fauxAssistantMessage([fauxToolCall("swarm_cancel", {})], { stopReason: "toolUse" }),
-  fauxAssistantMessage([fauxText("Cancelled.")]),
-  fauxAssistantMessage([fauxText("Spare 4.")]),
-]);
-const rc = await h.ask("Cancel swarm", context);
-assert.equal(rc.status, "done");
+	const intents = finalRun.intents;
+	assert.equal(intents.length, 2, "faux planner produces no extra intents");
+	assert.ok(intents.every((n) => n.outcome && n.conversation.length > 0), "each intent has outcome and its own session");
+	const convs = new Set(intents.map((n) => n.conversation));
+	assert.equal(convs.size, 2, "two parallel workers used two distinct conversations");
+
+	// 3) swarm_status tool reads same persisted state; swarm_cancel stops via engine too.
+	h.respond([
+		fauxAssistantMessage([fauxToolCall("swarm_status", { run_id: runId })], { stopReason: "toolUse" }),
+		fauxAssistantMessage([fauxText("状态已查询")]),
+		...spares(10),
+	]);
+	assert.equal((await h.ask("查状态", context)).status, "done");
+	const statusText = h.results().map((r) => r.text).join("\n");
+	assert.ok(statusText.includes(runId), `swarm_status references the same runId: ${statusText.slice(0, 400)}`);
+
+	h.respond([
+		fauxAssistantMessage([
+			fauxToolCall("swarm_dispatch", {
+				goal: "兼容入口第二任务",
+				tasks: [{ role: "analyst", title: "t1", prompt: "第三方向投递" }],
+			}),
+		], { stopReason: "toolUse" }),
+		fauxAssistantMessage([fauxText("已投递到统一引擎")]),
+		...spares(60),
+	]);
+	const r3 = await h.ask("兼容投递", context);
+	assert.equal(r3.status, "done");
+	const dispatchText = h.results().map((r) => r.text).join("\n");
+	const m2 = /runId=([0-9a-zA-Z-]+)/g.exec(dispatchText.slice(toolTexts.length)) ?? /统一引擎蜂群 runId=([0-9a-zA-Z-]+)/.exec(dispatchText);
+	// Second run exists in store: verify a new run id != runId was created by swarm_dispatch.
+	const runs = await readGraph(async (s, ctx) => (await s.listRuns!({ input: { limit: 20 } }, ctx)) as RunRow[]);
+	const second = runs.find((r) => r.id !== runId && r.goal === "兼容入口第二任务");
+	assert.ok(second, `swarm_dispatch created a run on the Server engine (${m2 ? m2[1] : "none"}); runs=${runs.map((r) => r.goal).join(",")}`);
+
+	h.respond([
+		fauxAssistantMessage([fauxToolCall("swarm_cancel", { run_id: second.id })], { stopReason: "toolUse" }),
+		fauxAssistantMessage([fauxText("已停止")]),
+		...spares(10),
+	]);
+	assert.equal((await h.ask("停止蜂群", context)).status, "done");
+	await poll("second run stopped", 20_000, async () => {
+		return readGraph(async (s, ctx) => (await s.getRun!({ input: { runId: second.id } }, ctx)) as RunRow | null);
+	}, (r) => r?.status === "stopped");
 });

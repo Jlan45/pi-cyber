@@ -1,6 +1,6 @@
 // Browser component tests (run inside Chromium on a real Pi Roam server via componentPage).
 // Proves: GUI workspace engagement, mode switching, scope list editing/save/check, MCP catalog & custom MCP cards,
-// swarm preset draft loading, ledger refresh & Markdown report generation, Viewer permission gating, and Welcome creation.
+// swarm dual-graph console tabs, ledger refresh & Markdown report generation, Viewer permission gating, and Welcome creation.
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { type ComponentPage, closePage, componentPage } from "@earendil-works/pi-roam/v1/testing/component";
@@ -26,7 +26,7 @@ async function typeInto(page: ComponentPage, selector: string, text: string) {
 	await page.user.type(input, text);
 }
 
-it("drives workspace engage, mode switch, scope save/check, MCP cards, swarm draft, ledger and viewer gating", async () => {
+it("drives workspace engage, mode switch, scope save/check, MCP cards, swarm graph panel tabs, ledger and viewer gating", async () => {
 	try {
 		const page = await componentPage({ as: "editor" });
 		const rootParent = `/tmp/pi-cyber-gui-test-${Date.now()}`;
@@ -81,14 +81,16 @@ it("drives workspace engage, mode switch, scope save/check, MCP cards, swarm dra
 		await click(page, "[data-cyber-custom-mcp-add]");
 		await waitFor(() => el('[data-cyber-mcp-card="ui-custom-mcp"]'), { timeout: 15_000 });
 
-		// Swarm presets load task drafts into goal/tasks builder.
+		// Swarm dual-graph console renders controls and click-switches sub-tabs without commands.
 		await click(page, '[data-cyber-tab="swarm"]');
-		await click(page, '[data-cyber-swarm-preset="pentest-recon"]');
-		await waitFor(() => assert.ok((el<HTMLTextAreaElement>("[data-cyber-swarm-goal]").value.length ?? 0) > 0), {
-			timeout: 10_000,
-		});
-		const dispatch = el<HTMLButtonElement>("[data-cyber-swarm-dispatch]");
-		assert.equal(dispatch.disabled, false);
+		await waitFor(() => el('[data-cyber="graph-goal-input"]'), { timeout: 10_000 });
+		await typeInto(page, '[data-cyber="graph-goal-input"]', "验证登录接口与会话安全");
+		assert.ok(el<HTMLTextAreaElement>('[data-cyber="graph-goal-input"]').value.includes("会话安全"));
+		await click(page, '[data-cyber="graph-subtab-coverage"]');
+		await page.screen.findByText(/ARTEX 口径/, undefined, { timeout: 10_000 });
+		await click(page, '[data-cyber="graph-subtab-chain"]');
+		await click(page, '[data-cyber="graph-subtab-intents"]');
+		await waitFor(() => el('[data-cyber="graph-manual-intent-input"]'), { timeout: 10_000 });
 
 		// Ledger refresh and Markdown report rendering on the real workspace.
 		await click(page, '[data-cyber-tab="ledger"]');

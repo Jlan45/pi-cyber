@@ -18,7 +18,9 @@ import {
 	DEFAULT_LEDGER_VIEW,
 } from "./contract.ts";
 import { checkScope } from "./lib/core/scope-core.ts";
-import { writeJsonEnv } from "./lib/env-fs.ts";
+import { writeJsonEnv, writeTextEnv } from "./lib/env-fs.ts";
+import { CyberEngineControl, serveCyberGraphRemotesOnServer } from "./lib/graph/engine-host.ts";
+import { serveGraphStore } from "./lib/graph/store.ts";
 import { readScopeEnv, stateToScope } from "./lib/scope-io.ts";
 import { createMachineKeepGetter, type MachineKeepGetter, machineEnvForGui } from "./lib/server-machine.ts";
 import {
@@ -57,6 +59,8 @@ const cloneLedger = (value: typeof DEFAULT_LEDGER_VIEW) =>
 	JSON.parse(JSON.stringify(value)) as typeof DEFAULT_LEDGER_VIEW;
 
 export default defineFacet((host, self) => {
+	serveGraphStore(host);
+	serveCyberGraphRemotesOnServer(host);
 	serveRequestTypes(self, [CyberBashApproval, CyberScopeApproval]);
 
 	let getKeep: MachineKeepGetter | undefined;
@@ -83,6 +87,28 @@ export default defineFacet((host, self) => {
 		implement: ({ thing, workspace, caller, self }) => {
 			const stateVal = StateValue.at(self, thing);
 			const guiVal = GuiValue.at(self, thing);
+			const hubCall = async <T>(methodName: string, input: unknown, ctx: Ctx<PiRoamPrincipal>): Promise<T> => {
+				const ctrl = (await ctx.get(CyberEngineControl, { key: "server" })) as unknown as Record<
+					string,
+					(args: { input: unknown }, c: Ctx<PiRoamPrincipal>) => Promise<unknown>
+				>;
+				const fn = ctrl[methodName];
+				if (!fn) throw new Error(`CyberEngineControl method missing: ${methodName}`);
+				return (await fn(
+					{ input: JSON.parse(JSON.stringify(input, (_k, v) => (v === undefined ? undefined : v))) },
+					ctx,
+				)) as T;
+			};
+			const boardStatusOf = (status: string): "idle" | "running" | "completed" | "failed" | "cancelled" =>
+				status === "done"
+					? "completed"
+					: status === "stopped"
+						? "cancelled"
+						: status === "failed" || status === "timeout"
+							? "failed"
+							: status === "running"
+								? "running"
+								: "idle";
 			// Read committed values after each transaction and detach to plain JSON (never return draft proxies).
 			const snapshot = () => JSON.parse(JSON.stringify(stateVal.value.value)) as StateData;
 			const change = async (fn: (current: StateData) => StateData, ctx: Ctx<PiRoamPrincipal>) => {
@@ -567,6 +593,164 @@ export default defineFacet((host, self) => {
 						ctx,
 					);
 					return snapshot();
+				},
+				graphStartRun: async (args, ctx) => {
+					const state = snapshot();
+					const guiSnap = JSON.parse(JSON.stringify(guiVal.value.value)) as GuiData;
+					const mode = args.mode ?? (state.mode === "reverse" ? "reverse" : "pentest");
+					const res = await hubCall<{
+						runId: string;
+						originFactId: string;
+						goalIds: string[];
+						seedIntentIds: string[];
+					}>(
+						"startRun",
+						{
+							id: crypto.randomUUID(),
+							session: args.session || String(workspace),
+							thing: String(thing),
+							goal: args.goal,
+							...(args.goals ? { goals: args.goals } : {}),
+							mode,
+							scope: stateToScope(state),
+							workspaceDir: state.workspaceDir,
+							maxWorkers: Math.max(
+								1,
+								Math.min(16, args.maxWorkers ?? guiSnap.swarmSettings.maxConcurrency ?? 3),
+							),
+							maxTurns: args.maxTurns ?? 40,
+							intentTimeoutSeconds: args.intentTimeoutSeconds ?? 180,
+							maxRetries: args.maxRetries ?? 2,
+							heartbeatSeconds: args.heartbeatSeconds ?? 120,
+							stopMode: args.stopMode ?? "exhaust_frontier",
+							...(args.seedIntents ? { seedIntents: args.seedIntents } : {}),
+						},
+						ctx,
+					);
+					await change(
+						(cur) => ({
+							...cur,
+							swarmRunId: res.runId,
+							swarmStatus: "running",
+							swarmSummary: `双图蜂群运行中：${args.goal.slice(0, 120)}`,
+						}),
+						ctx,
+					);
+					await changeGui(
+						(draft) => ({
+							...draft,
+							swarmBoard: {
+								...draft.swarmBoard,
+								runId: res.runId,
+								goal: args.goal,
+								status: "running",
+								workers: [],
+								facts: [],
+								leads: [],
+								proposals: [],
+							},
+						}),
+						ctx,
+					);
+					return res;
+				},
+				graphRunControl: async (args, ctx) => {
+					const res = await hubCall<{ status: string }>(
+						"runControl",
+						{ runId: args.runId, action: args.action },
+						ctx,
+					);
+					const status = boardStatusOf(
+						args.action === "stop"
+							? "stopped"
+							: args.action === "pause"
+								? "idle"
+								: args.action === "drain"
+									? "running"
+									: "running",
+					);
+					await change(
+						(cur) => ({
+							...cur,
+							swarmRunId: args.runId,
+							swarmStatus: status,
+							swarmSummary:
+								args.action === "pause"
+									? "蜂群已暂停（在跑意图退回队列，可继续恢复）"
+									: args.action === "drain"
+										? "蜂群排空中：跑完当前意图后不再派发新方向"
+										: args.action === "stop"
+											? "蜂群已手动终止（全部路径与 trace 已留存）"
+											: `蜂群运行中（${res?.status ?? "running"}）`,
+						}),
+						ctx,
+					);
+					await changeGui(
+						(draft) => ({
+							...draft,
+							swarmBoard: { ...draft.swarmBoard, runId: args.runId, status },
+						}),
+						ctx,
+					);
+					return { ok: true, status: res?.status ?? status };
+				},
+				graphListRuns: async (args, ctx) =>
+					hubCall(
+						"listRuns",
+						{
+							...(args.session ? { session: args.session } : {}),
+							limit: args.limit ?? 30,
+						},
+						ctx,
+					),
+				graphRunSnapshot: async (args, ctx) => hubCall("snapshot", args, ctx),
+				graphCoverageAssets: async (args, ctx) => hubCall("coverageAssets", args, ctx),
+				graphIntentControl: async (args, ctx) => hubCall("controlIntent", args, ctx),
+				graphAddIntent: async (args, ctx) => hubCall("addManualIntent", args, ctx),
+				graphAddHint: async (args, ctx) => hubCall("addHint", args, ctx),
+				graphGoalControl: async (args, ctx) => hubCall("goalControl", args, ctx),
+				graphTodoControl: async (args, ctx) => hubCall("todoControl", args, ctx),
+				graphTraceSearch: async (args, ctx) =>
+					hubCall(
+						"searchTraces",
+						{
+							runId: args.runId,
+							query: args.query,
+							...(args.limit !== undefined ? { limit: args.limit } : {}),
+						},
+						ctx,
+					),
+				graphNodeDetail: async (args, ctx) => hubCall("nodeDetail", args, ctx),
+				graphGetTrace: async (args, ctx) =>
+					hubCall(
+						"getTrace",
+						{
+							runId: args.runId,
+							...(args.node !== undefined ? { node: args.node } : {}),
+							...(args.stepIds !== undefined ? { stepIds: args.stepIds } : {}),
+							...(args.limit !== undefined ? { limit: args.limit } : {}),
+							...(args.offset !== undefined ? { offset: args.offset } : {}),
+						},
+						ctx,
+					),
+				graphExportMarkdown: async (args, ctx) => {
+					const out = await hubCall<{ markdown: string; json: string }>(
+						"exportMarkdown",
+						{ runId: args.runId },
+						ctx,
+					);
+					let reportPath = "";
+					try {
+						const state = snapshot();
+						if (state.workspaceDir) {
+							const { env } = await envFor(state.machineId || "local", ctx);
+							reportPath = posix.join(state.workspaceDir, "reports", `swarm-${args.runId.slice(0, 8)}.md`);
+							await writeTextEnv(env, reportPath, out.markdown, ctx);
+						}
+					} catch {
+						// File mirror is best-effort; markdown is always returned to the page.
+					}
+					return { markdown: out.markdown, json: out.json, reportPath };
 				},
 			};
 		},

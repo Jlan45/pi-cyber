@@ -20,11 +20,29 @@ import {
 import { evaluatePentestWorkerBashGuard, evaluateReverseWorkerBashGuard } from "./core/role-core.ts";
 import { type CyberScope, checkScope, extractHostsFromCommand, isAllowedAlways } from "./core/scope-core.ts";
 import { writeTextEnv } from "./env-fs.ts";
+import { parseGraphRoleMarker } from "./graph/rules.ts";
 import { isMutatingMcpToolName } from "./mcp-rules.ts";
 import { stateToScope } from "./scope-io.ts";
 import type { SwarmRoamRuntime } from "./swarm-runtime.ts";
 
 const GATE_MEMO = "pi-cyber:bash-gate-ask";
+const GRAPH_MANAGED_MEMO = "pi-cyber:graph-managed-conv";
+
+type GraphManagedMemo = { instructions: string; managed: boolean };
+
+async function isGraphManagedConversation(api: HookApi, context: Context): Promise<boolean> {
+	try {
+		const agent = await api.agent(context);
+		const instructions = agent.instructions ?? "";
+		const cached = (await api.memo(GRAPH_MANAGED_MEMO, context)) as GraphManagedMemo | undefined;
+		if (cached && cached.instructions === instructions) return cached.managed;
+		const managed = parseGraphRoleMarker(instructions) !== null;
+		await api.memo(GRAPH_MANAGED_MEMO, { instructions, managed } satisfies GraphManagedMemo, context);
+		return managed;
+	} catch {
+		return false;
+	}
+}
 
 interface GateAsked {
 	request: string;
@@ -53,6 +71,8 @@ export function makeCyberHooks(deps: GuardDeps) {
 			api: HookApi,
 			context: Context,
 		) => {
+			// Graph-engine planner/worker conversations have their own role allowlists and bash guards.
+			if (await isGraphManagedConversation(api, context)) return undefined;
 			const state = deps.currentState();
 			const convId = String(api.conversationId);
 			const worker = deps.runtime.workerOf(convId);

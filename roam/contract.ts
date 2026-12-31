@@ -15,6 +15,7 @@ import {
 	str,
 	viewer,
 } from "@earendil-works/pi-roam/v1";
+import { GRAPH_METHOD_NAMES, graphWireMethods } from "./lib/graph/wire.ts";
 import { messages } from "./messages.ts";
 import { cyberPlugin } from "./plugin.ts";
 
@@ -382,7 +383,7 @@ const V2_NEW_METHODS = [
 ] as const;
 
 /** v2 adds the GUI state projection and direct GUI operations (additive over v1, so old things need no accepts). */
-export const CyberSessionKind = CyberSessionKindV1.evolve((e) =>
+const CyberSessionKindV2 = CyberSessionKindV1.evolve((e) =>
 	e
 		.addState("gui", CyberGuiData)
 		.addMethod("engageGui", GuiEngageInput, CyberStateMethodResult)
@@ -442,6 +443,41 @@ export const CyberSessionKind = CyberSessionKindV1.evolve((e) =>
 				"addTarget",
 				"reportSwarm",
 				...V2_NEW_METHODS,
+			],
+		}),
+);
+
+/** v3 adds ARTEX dual-graph swarm engine methods (additive over v2, so older holders need no accepts). */
+const gw = graphWireMethods;
+export const CyberSessionKind = CyberSessionKindV2.evolve((e) =>
+	e
+		.addMethod("graphStartRun", gw.graphStartRun.args, gw.graphStartRun.result)
+		.addMethod("graphRunControl", gw.graphRunControl.args, gw.graphRunControl.result)
+		.addMethod("graphListRuns", gw.graphListRuns.args, gw.graphListRuns.result)
+		.addMethod("graphRunSnapshot", gw.graphRunSnapshot.args, gw.graphRunSnapshot.result)
+		.addMethod("graphCoverageAssets", gw.graphCoverageAssets.args, gw.graphCoverageAssets.result)
+		.addMethod("graphIntentControl", gw.graphIntentControl.args, gw.graphIntentControl.result)
+		.addMethod("graphAddIntent", gw.graphAddIntent.args, gw.graphAddIntent.result)
+		.addMethod("graphAddHint", gw.graphAddHint.args, gw.graphAddHint.result)
+		.addMethod("graphGoalControl", gw.graphGoalControl.args, gw.graphGoalControl.result)
+		.addMethod("graphTodoControl", gw.graphTodoControl.args, gw.graphTodoControl.result)
+		.addMethod("graphTraceSearch", gw.graphTraceSearch.args, gw.graphTraceSearch.result)
+		.addMethod("graphNodeDetail", gw.graphNodeDetail.args, gw.graphNodeDetail.result)
+		.addMethod("graphGetTrace", gw.graphGetTrace.args, gw.graphGetTrace.result)
+		.addMethod("graphExportMarkdown", gw.graphExportMarkdown.args, gw.graphExportMarkdown.result)
+		.changeTick("edit", {
+			label: messages.message("tickEdit"),
+			gives: [
+				"read",
+				"enter",
+				"setMode",
+				"off",
+				"setScope",
+				"setRuntime",
+				"addTarget",
+				"reportSwarm",
+				...V2_NEW_METHODS,
+				...GRAPH_METHOD_NAMES,
 			],
 		}),
 );

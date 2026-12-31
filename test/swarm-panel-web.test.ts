@@ -1,0 +1,233 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { EdgeRow, IntentOutcome, NodeRow } from "../roam/lib/graph/types.ts";
+import {
+	assetIdsToInput,
+	buildLineageRows,
+	filterIntentNodes,
+	formatOutcomeBrief,
+	INTENT_STATE_LABELS,
+	intentStateLabel,
+	OUTCOME_STATUS_LABELS,
+	outcomeLabel,
+	RUN_STATUS_LABELS,
+	runStatusLabel,
+} from "../roam/lib/web/graph-web.ts";
+
+function mkNode(partial: Partial<NodeRow> = {}): NodeRow {
+	return {
+		id: "node-1",
+		run: "run-1",
+		num: 1,
+		kind: "intent",
+		state: "open",
+		summary: "默认意图摘要",
+		priority: 5,
+		owner: "",
+		origin: "planner",
+		assetIds: [],
+		parentIds: [],
+		dedupKey: "",
+		blockedReason: "",
+		outcome: null,
+		conversation: "conv-1",
+		control: "",
+		attempts: 0,
+		leaseUntil: 0,
+		steers: 0,
+		createdAt: 1000,
+		updatedAt: 1000,
+		completedAt: 0,
+		...partial,
+	};
+}
+
+function mkOutcome(partial: Partial<IntentOutcome> = {}): IntentOutcome {
+	return {
+		status: "verified",
+		summary: "确认存在弱口令",
+		evidencePaths: ["evidence/a.txt"],
+		stepIds: [1, 2],
+		wrote: { facts: 2, findings: 1, assets: 3 },
+		closedAt: 2000,
+		...partial,
+	};
+}
+
+function mkEdge(partial: Partial<EdgeRow> & Pick<EdgeRow, "src" | "dst" | "rel">): EdgeRow {
+	return {
+		id: `edge-${partial.src}-${partial.dst}-${partial.rel}`,
+		run: "run-1",
+		createdAt: 1000,
+		...partial,
+	};
+}
+
+describe("graph-web labels", () => {
+	it("maps known intent/run/outcome labels and falls back to raw strings", () => {
+		assert.equal(Object.keys(INTENT_STATE_LABELS).length, 8);
+		assert.equal(Object.keys(RUN_STATUS_LABELS).length, 7);
+		assert.equal(Object.keys(OUTCOME_STATUS_LABELS).length, 9);
+
+		assert.equal(intentStateLabel("open"), "待领取");
+		assert.equal(intentStateLabel("running"), "执行中");
+		assert.equal(intentStateLabel("exhausted"), "预算耗尽");
+		assert.equal(intentStateLabel("custom_state"), "custom_state");
+
+		assert.equal(runStatusLabel("created"), "已创建");
+		assert.equal(runStatusLabel("running"), "运行中");
+		assert.equal(runStatusLabel("timeout"), "已超时");
+		assert.equal(runStatusLabel("mystery"), "mystery");
+
+		assert.equal(outcomeLabel("verified"), "已实证");
+		assert.equal(outcomeLabel("ruled_out"), "已排除");
+		assert.equal(outcomeLabel("deferred_budget"), "预算顺延");
+		assert.equal(outcomeLabel("other"), "other");
+	});
+});
+
+describe("formatOutcomeBrief", () => {
+	it("handles missing outcome for running vs settled states", () => {
+		assert.equal(formatOutcomeBrief(mkNode({ state: "running", outcome: null })), "正在执行…");
+		assert.equal(formatOutcomeBrief(mkNode({ state: "done", outcome: undefined })), "未结算");
+		assert.equal(formatOutcomeBrief(mkNode({ state: "blocked" })), "未结算");
+	});
+
+	it("formats outcome status, summary and wrote counts including ruled_out", () => {
+		const verified = formatOutcomeBrief(mkNode({ state: "done", outcome: mkOutcome() }));
+		assert.equal(verified, "已实证：确认存在弱口令（写回 事实2/漏洞1/资产3）");
+
+		const ruledOut = formatOutcomeBrief(
+			mkNode({
+				state: "done",
+				outcome: mkOutcome({
+					status: "ruled_out",
+					summary: "该端点不存在注入",
+					wrote: { facts: 0, findings: 0, assets: 1 },
+				}),
+			}),
+		);
+		assert.equal(ruledOut, "已排除：该端点不存在注入（写回 事实0/漏洞0/资产1）");
+	});
+});
+
+describe("buildLineageRows", () => {
+	it("links origin fact -> intent -> fact/finding into one readable chain row", () => {
+		const origin = mkNode({
+			id: "f-origin",
+			num: 1,
+			kind: "fact",
+			state: "origin",
+			summary: "初始攻击面 example.com",
+		});
+		const intent = mkNode({ id: "i-1", num: 2, kind: "intent", state: "done", summary: "探测 Web 服务目录与接口" });
+		const fact = mkNode({ id: "f-1", num: 3, kind: "fact", state: "confirmed", summary: "发现后台登录路径 /admin" });
+		const finding = mkNode({ id: "v-1", num: 4, kind: "finding", state: "confirmed", summary: "后台弱口令可登录" });
+		const edges = [
+			mkEdge({ src: origin.id, dst: intent.id, rel: "derived_from" }),
+			mkEdge({ src: intent.id, dst: fact.id, rel: "yields" }),
+			mkEdge({ src: intent.id, dst: finding.id, rel: "proves" }),
+		];
+
+		const rows = buildLineageRows([intent, fact, origin, finding], edges);
+		assert.equal(rows.length, 1);
+		assert.equal(rows[0]!.id, intent.id);
+		assert.equal(rows[0]!.intentId, intent.id);
+		assert.match(rows[0]!.text, /初始攻击面 example\.com/);
+		assert.match(rows[0]!.text, /→ 意图 #2 \[已完成\] 探测 Web 服务目录与接口/);
+		assert.match(rows[0]!.text, /产出：2 项/);
+		assert.match(rows[0]!.text, /事实：发现后台登录路径 \/admin/);
+		assert.match(rows[0]!.text, /漏洞：后台弱口令可登录/);
+	});
+
+	it("handles root intents without upstream/downstream and reports multiple sources", () => {
+		const p1 = mkNode({ id: "p1", num: 1, kind: "fact", summary: "来源甲" });
+		const p2 = mkNode({ id: "p2", num: 2, kind: "fact", summary: "来源乙" });
+		const p3 = mkNode({ id: "p3", num: 3, kind: "fact", summary: "来源丙" });
+		const rootIntent = mkNode({ id: "i-root", num: 4, kind: "intent", summary: "根意图", parentIds: [] });
+		const multiIntent = mkNode({ id: "i-multi", num: 5, kind: "intent", summary: "多来源意图" });
+		const cleanEdges = [
+			mkEdge({ src: p1.id, dst: multiIntent.id, rel: "derived_from" }),
+			mkEdge({ src: p2.id, dst: multiIntent.id, rel: "derived_from" }),
+			mkEdge({ src: p3.id, dst: multiIntent.id, rel: "derived_from" }),
+		];
+
+		const rows = buildLineageRows([rootIntent, multiIntent, p1, p2, p3], cleanEdges);
+		assert.equal(rows.length, 2);
+		assert.match(rows[0]!.text, /^根起点 → 意图 #4/);
+		assert.match(rows[0]!.text, /产出：待产出$/);
+		assert.match(rows[1]!.text, /来源甲/);
+		assert.match(rows[1]!.text, /来源乙/);
+		assert.match(rows[1]!.text, /等3个来源/);
+	});
+
+	it("sorts intents by num ascending and truncates to maxRows", () => {
+		const n1 = mkNode({ id: "i-10", num: 10 });
+		const n2 = mkNode({ id: "i-2", num: 2 });
+		const n3 = mkNode({ id: "i-5", num: 5 });
+		const all = buildLineageRows([n1, n2, n3], []);
+		assert.deepEqual(
+			all.map((r) => r.id),
+			["i-2", "i-5", "i-10"],
+		);
+		const limited = buildLineageRows([n1, n2, n3], [], 2);
+		assert.equal(limited.length, 2);
+		assert.deepEqual(
+			limited.map((r) => r.id),
+			["i-2", "i-5"],
+		);
+	});
+});
+
+describe("filterIntentNodes", () => {
+	it("filters only intent nodes by state and case-insensitive query, sorted by num", () => {
+		const nodes: NodeRow[] = [
+			mkNode({ id: "i-b", num: 9, state: "running", summary: "扫描 SSH 端口", owner: "Worker-2" }),
+			mkNode({ id: "f-1", num: 1, kind: "fact", state: "confirmed", summary: "SSH 开放" }),
+			mkNode({
+				id: "i-a",
+				num: 3,
+				state: "running",
+				summary: "探测目录",
+				owner: "Worker-A",
+				outcome: mkOutcome({ status: "explored", summary: "发现隐藏 admin 页面" }),
+			}),
+			mkNode({ id: "i-c", num: 5, state: "done", summary: "扫描 Web 端口", owner: "Worker-1" }),
+		];
+
+		const running = filterIntentNodes(nodes, { state: "running" });
+		assert.deepEqual(
+			running.map((n) => n.id),
+			["i-a", "i-b"],
+		);
+		assert.equal(filterIntentNodes(nodes, { state: "all" }).length, 3);
+		assert.equal(filterIntentNodes(nodes, {}).length, 3);
+		assert.equal(filterIntentNodes(nodes, { state: "open" }).length, 0);
+
+		const byOutcome = filterIntentNodes(nodes, { state: "running", query: "ADMIN" });
+		assert.deepEqual(
+			byOutcome.map((n) => n.id),
+			["i-a"],
+		);
+		const byOwner = filterIntentNodes(nodes, { query: "worker-a" });
+		assert.deepEqual(
+			byOwner.map((n) => n.id),
+			["i-a"],
+		);
+		const byId = filterIntentNodes(nodes, { query: "I-B" });
+		assert.deepEqual(
+			byId.map((n) => n.id),
+			["i-b"],
+		);
+		assert.equal(filterIntentNodes(nodes, { query: "   " }).length, 3);
+	});
+});
+
+describe("assetIdsToInput", () => {
+	it("splits English/Chinese commas, spaces and newlines, trims and deduplicates", () => {
+		assert.deepEqual(assetIdsToInput(" a-1, a-2，a-3、a-1  a-4\na-5\ta-2 "), ["a-1", "a-2", "a-3", "a-4", "a-5"]);
+		assert.deepEqual(assetIdsToInput("a1,a2，a3"), ["a1", "a2", "a3"]);
+		assert.deepEqual(assetIdsToInput("   \n , ， "), []);
+		assert.deepEqual(assetIdsToInput(""), []);
+	});
+});

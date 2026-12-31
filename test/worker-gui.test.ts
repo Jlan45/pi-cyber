@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, it } from "node:test";
@@ -17,6 +17,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import type { CyberGuiData, CyberStateData, CustomMcpEntry, GuiEngageInput } from "../roam/contract.ts";
+import type { RunSnapshotView } from "../roam/lib/graph/types.ts";
 import { CyberSessionKind } from "../roam/contract.ts";
 import { makeCyberHooks } from "../roam/lib/guards.ts";
 import { makeOp } from "../roam/lib/op-types.ts";
@@ -32,6 +33,18 @@ interface KindRef {
 	engageGui: (args: GuiEngageInput, ctx: unknown) => Promise<CyberStateData>;
 	setCustomMcpsGui: (args: { entries: CustomMcpEntry[] }, ctx: unknown) => Promise<CyberStateData>;
 	enqueueOp: (args: { kind: string; payload: string }, ctx: unknown) => Promise<CyberStateData>;
+	graphStartRun: (args: Record<string, unknown>, ctx: unknown) => Promise<{ runId: string }>;
+	graphRunSnapshot: (args: Record<string, unknown>, ctx: unknown) => Promise<RunSnapshotView>;
+	graphRunControl: (
+		args: { runId: string; action: "pause" | "resume" | "drain" | "stop" },
+		ctx: unknown,
+	) => Promise<{ ok: boolean; status: string }>;
+	graphGetTrace: (
+		args: Record<string, unknown>,
+		ctx: unknown,
+	) => Promise<{ steps: Array<{ kind: string; summary: string; detail: string }>; total: number }>;
+	graphExportMarkdown: (args: { runId: string }, ctx: unknown) => Promise<{ markdown: string; reportPath: string }>;
+	graphAddHint: (args: { runId: string; text: string }, ctx: unknown) => Promise<{ id: string }>;
 }
 
 let t: TestServer | undefined;
@@ -273,73 +286,92 @@ rl.on("line", (line) => {
 	);
 });
 
-it("executes GUI swarm dispatch/directive/refresh/cancel ops via Durable worker conversations without an orchestrator turn", async () => {
+it("drives the unified Server dual-graph engine over real Durable worker conversations with traces, hints and export", async () => {
 	const { thisDevice } = await startFixture();
 	const wsDir = join(tempRoot, "gui-swarm-ws");
 	const engaged = await engageReverse(String(thisDevice.thing), wsDir, "gui-swarm-eng");
 	assert.equal(engaged.mode, "reverse");
 
-	// Pre-load faux answers so worker conversations get model replies without any coordinator chat turn.
+	// Each model request consumes one faux step across all conversations. Pure text responses mean the planner
+	// proposes 0 new intents, so the engine settles the 2 seed intents and converges by itself.
 	h!.respond(
-		Array.from({ length: 10 }, () => fauxAssistantMessage([fauxText("Worker analysis report PONG")])),
-	);
-
-	const readGui = () =>
-		callKind(async (ref) => {
-			if (!ref.gui?.value) throw new Error("gui state member missing on edit ref");
-			return JSON.parse(JSON.stringify(ref.gui.value)) as CyberGuiData;
-		});
-
-	await callKind(async (ref, ctx) =>
-		ref.enqueueOp(
-			makeOp.swarmDispatch({
-				goal: "GUI 蜂群测试",
-				tasks: [{ role: "triage-scout", title: "T1", prompt: "Briefly analyze strings of any static file or reply PONG." }],
-				maxConcurrency: 1,
-			}),
-			ctx,
+		Array.from({ length: 80 }, (_, i) =>
+			fauxAssistantMessage([fauxText(`已完成静态核查 #${i}：未发现可利用漏洞，排除该方向。`)]),
 		),
 	);
 
-	const boardGui = await pollUntil(
-		"swarmBoard populated and dispatch op cleared",
-		20_000,
-		readGui,
-		(g) => g.swarmBoard.runId.length > 0 && g.swarmBoard.workers.length >= 1 && g.pendingOps.length === 0,
+	const started = await callKind(async (ref, ctx) =>
+		ref.graphStartRun(
+			{
+				session: String(h!.session),
+				goal: "GUI 双图蜂群测试",
+				mode: "reverse",
+				stopMode: "exhaust_frontier",
+				maxWorkers: 2,
+				maxTurns: 4,
+				maxRetries: 0,
+				intentTimeoutSeconds: 60,
+				heartbeatSeconds: 600,
+				seedIntents: [{ summary: "检查字符串常量表方向A" }, { summary: "检查协议解析入口方向B" }],
+			},
+			ctx,
+		),
 	);
-	const runId = boardGui.swarmBoard.runId;
-	const workerId = boardGui.swarmBoard.workers[0]!.workerId;
-	assert.ok(boardGui.swarmBoard.workers[0]!.conversationId, "worker has conversationId");
-	assert.ok(Array.isArray(boardGui.swarmBoard.facts) && Array.isArray(boardGui.swarmBoard.proposals));
+	assert.ok(started.runId, "graphStartRun returned a runId");
 
-	// Verify live report/status sync from worker conversation context.
-	await pollUntil(
-		"worker report synced with PONG",
-		20_000,
-		readGui,
-		(g) => g.swarmBoard.workers.some((w) => w.workerId === workerId && (w.report.includes("PONG") || w.status === "completed")),
+	const readSnap = async () =>
+		callKind(async (ref, ctx) => ref.graphRunSnapshot({ runId: started.runId, nodeLimit: 100 }, ctx));
+
+	const snap = await pollUntil(
+		"graph run converged to done with 2 done intents",
+		60_000,
+		readSnap,
+		(s) => s.run?.status === "done" && s.counts.done === 2 && s.counts.running === 0 && s.counts.open === 0,
 	);
 
-	h!.respond(Array.from({ length: 6 }, () => fauxAssistantMessage([fauxText("Worker directive ack PONG")])));
-	await callKind(async (ref, ctx) =>
-		ref.enqueueOp(makeOp.swarmDirective({ message: "补充信息", targetWorker: workerId, runId }), ctx),
-	);
-	await pollUntil("swarmDirective op cleared", 20_000, readGui, (g) => g.pendingOps.length === 0);
-
-	await callKind(async (ref, ctx) => ref.enqueueOp(makeOp.swarmRefresh(runId), ctx));
-	await pollUntil("swarmRefresh op cleared", 20_000, readGui, (g) => g.pendingOps.length === 0);
-
-	await callKind(async (ref, ctx) => ref.enqueueOp(makeOp.swarmCancel(runId), ctx));
-	const cancelled = await pollUntil(
-		"swarm cancelled and op cleared",
-		20_000,
-		readGui,
-		(g) =>
-			g.pendingOps.length === 0 &&
-			(g.swarmBoard.status === "cancelled" || g.swarmBoard.workers.some((w) => w.status === "cancelled")),
-	);
-	for (const w of cancelled.swarmBoard.workers) {
-		assert.notEqual(w.status, "running");
-		assert.notEqual(w.status, "queued");
+	const intents = snap.nodes.filter((n) => n.kind === "intent");
+	assert.equal(intents.length, 2, "planner with plain-text answer adds no duplicate intents");
+	for (const n of intents) {
+		assert.equal(n.state, "done");
+		assert.ok(n.outcome, "every settled intent has a recorded outcome");
+		assert.ok(n.conversation.length > 0, "intent conversation recorded");
 	}
+	assert.notEqual(intents[0]!.conversation, intents[1]!.conversation, "different intents use isolated conversations");
+
+	const trace = await callKind(async (ref, ctx) =>
+		ref.graphGetTrace({ runId: started.runId, node: intents[0]!.id, limit: 100 }, ctx),
+	);
+	assert.ok(trace.steps.length >= 2, "trace has claim/settle/result records");
+	assert.ok(trace.steps.some((st) => st.kind === "state"), "trace includes state transitions");
+
+	const exported = await callKind(async (ref, ctx) => ref.graphExportMarkdown({ runId: started.runId }, ctx));
+	assert.ok(exported.markdown.includes("检查字符串常量表方向A") && exported.markdown.includes("检查协议解析入口方向B"));
+	assert.ok(exported.reportPath && existsSync(exported.reportPath), "exported markdown mirrored to workspace file");
+
+	// Pause / stop control is direct (not stuck behind a FIFO queue).
+	h!.respond(Array.from({ length: 30 }, () => fauxAssistantMessage([fauxText("备用答复")])) );
+	const second = await callKind(async (ref, ctx) =>
+		ref.graphStartRun(
+			{
+				session: String(h!.session),
+				goal: "第二个测试任务（控制验证）",
+				mode: "reverse",
+				maxWorkers: 1,
+				seedIntents: [{ summary: "长跑方向C" }, { summary: "排队方向D" }],
+			},
+			ctx,
+		),
+	);
+	await callKind(async (ref, ctx) => ref.graphRunControl({ runId: second.runId, action: "pause" }, ctx));
+	const paused = await callKind(async (ref, ctx) => ref.graphRunSnapshot({ runId: second.runId }, ctx));
+	assert.ok(paused.run && (paused.run.status === "paused" || paused.run.paused), "run paused directly");
+
+	await callKind(async (ref, ctx) => ref.graphRunControl({ runId: second.runId, action: "stop" }, ctx));
+	const stoppedSnap = await pollUntil(
+		"second run stopped",
+		15_000,
+		async () => callKind(async (ref, ctx) => ref.graphRunSnapshot({ runId: second.runId }, ctx)),
+		(s) => s.run?.status === "stopped",
+	);
+	assert.ok(stoppedSnap.counts.open === 0 || stoppedSnap.counts.stopped >= 1);
 });

@@ -1,9 +1,8 @@
-// Pi Roam worker facet: Cyber tools, prompt sections and guardrail hooks shaped by the session's CyberSessionKind.
+// Pi Roam worker facet: Cyber tools, prompt sections, unified graph-engine execution RPC and guardrails.
 
-import { type Context, contribute, defineFacet, withTicks } from "@earendil-works/pi-roam/v1";
+import { type Context, contribute, defineFacet, type SessionId, withTicks } from "@earendil-works/pi-roam/v1";
 import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
-import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
-import { defineExtension, section } from "@earendil-works/pi-roam/v1/worker";
+import { chord, defineExtension, type ExecutionEnv, section } from "@earendil-works/pi-roam/v1/worker";
 import { MachineProcesses, type MachineProcessStarter } from "@earendil-works/pi-roam/v1/worker/environments";
 import type { SessionObjects } from "@earendil-works/pi-roam/v1/worker/harness";
 import {
@@ -14,8 +13,11 @@ import {
 	thingHarness,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { CyberSessionKind, type CyberStateData } from "./contract.ts";
-import { BOARD_NAMESPACE, makeBlackboardHarnessTools } from "./lib/blackboard-tools.ts";
 import type { CyberHeld } from "./lib/cyber-access.ts";
+import { makeGraphAgentTools } from "./lib/graph/agent-tools.ts";
+import { CyberGraphRpc } from "./lib/graph/contracts.ts";
+import { makeGraphGuardHooks } from "./lib/graph/guard-hooks.ts";
+import { serveCyberWorkerExec } from "./lib/graph/worker-exec.ts";
 import { makeCyberHooks } from "./lib/guards.ts";
 import { buildCyberPromptSection } from "./lib/prompt-text.ts";
 import { stateToScope } from "./lib/scope-io.ts";
@@ -35,14 +37,24 @@ const CYBER_SLASH_HELP = [
 	"Ordinary non-security messages must not trigger cyber_enter.",
 ].join("\n");
 
+function withoutUndefined(obj: Record<string, unknown>): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	for (const [k, v] of Object.entries(obj)) if (v !== undefined) out[k] = v;
+	return out;
+}
+
 export default defineFacet((host, self) => {
+	// Server-driven engine executes/reuses per-intent and planner conversations through this RPC.
+	serveCyberWorkerExec(host);
+
 	self.contribute(HarnessPlugins, [
 		defineExtension({
 			name: cyberPlugin.id("cyber-slash-help"),
 			sections: [section("cyber_slash_help", () => CYBER_SLASH_HELP)],
 		}),
 	]);
-	// Host-lifetime object reads registries and owns the per-session MCP pool and swarm runtime.
+
+	// Host-lifetime object reads registries and owns the per-session MCP pool and legacy runtime refs.
 	contribute(host, cyberPlugin.id("harness-runtime"), (self) => {
 		const processes = self.registry(MachineProcesses);
 		const starter: MachineProcessStarter = {
@@ -84,9 +96,6 @@ export default defineFacet((host, self) => {
 					tools.push(...mcpPoolToolsFromPool(runtime.pool));
 					namespaces.push(...mcpNamespacesForPart(runtime.pool));
 				}
-				tools.push(...makeSwarmCoordinatorTools(runtime, { objects, things: things as CyberHeld[] }));
-				tools.push(...makeBlackboardHarnessTools(runtime));
-				namespaces.push({ name: BOARD_NAMESPACE, description: "Cyber swarm shared blackboard tools" });
 				prompt = [
 					{
 						key: "cyber-workspace",
@@ -98,6 +107,31 @@ export default defineFacet((host, self) => {
 					},
 				];
 				hooks = makeCyberHooks({ runtime, currentState, resolveEnv });
+			}
+
+			// Unified server-driven graph swarm tools and guards are mounted whenever a Cyber thing exists,
+			// so planner/worker conversations keep working even if session mode is toggled mid-run.
+			if (nearest) {
+				const sessionId = String(nearest.workspace);
+				tools.push(...makeSwarmCoordinatorTools(sessionId));
+				tools.push(...makeGraphAgentTools(sessionId));
+				const graphHooks = makeGraphGuardHooks({
+					sessionId,
+					currentState,
+					resolveEnv,
+					recordActivity: async (payload, dctx) => {
+						if (!dctx) return;
+						const cleanPayload = withoutUndefined(payload);
+						await chord(async (c) => {
+							const rpc = await c.get(CyberGraphRpc, { session: sessionId as SessionId });
+							return (rpc.appendActivity as (...args: never[]) => Promise<unknown>)(
+								cleanPayload as never,
+								c as never,
+							);
+						}, dctx);
+					},
+				});
+				hooks = [...hooks, ...graphHooks] as typeof hooks;
 			}
 
 			return {
