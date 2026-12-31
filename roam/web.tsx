@@ -14,6 +14,7 @@ import {
 	useCommand,
 	useHeld,
 	useThings,
+	workspacePage,
 } from "@earendil-works/pi-roam/v1/web";
 import { CodingRailSections } from "@earendil-works/pi-roam/v1/web/coding";
 import { homePart } from "@earendil-works/pi-roam/v1/web/home";
@@ -27,7 +28,14 @@ import {
 	toolCard,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useMemo, useState } from "react";
-import { CyberApp, CyberBashApproval, CyberScopeApproval, CyberSessionKind, CyberView } from "./contract.ts";
+import {
+	CyberApp,
+	CyberBashApproval,
+	CyberScopeApproval,
+	CyberSessionKind,
+	CyberTaskHub,
+	CyberView,
+} from "./contract.ts";
 import { CyberControlPane } from "./contract.web.ts";
 import { BashApprovalForm, ScopeApprovalForm } from "./lib/web/forms.tsx";
 import { CyberHomeAppView, CyberHomeTile, CyberNewTaskRailButton } from "./lib/web/home-app.tsx";
@@ -63,6 +71,8 @@ export default defineFacet((_host, self) => {
 		component: CyberHomeAppView,
 	});
 	homePart(self, { slot: "tile", part: cyberPlugin.id("home-tile"), component: CyberHomeTile });
+	// The place that holds Cyber task sessions (a plain folder-like workspace in the Coding rail).
+	workspacePage(self, CyberTaskHub, { title: messages.message("taskHubTitle"), icon: PolicyIcon });
 	self.contribute(CodingRailSections, [
 		{
 			part: cyberPlugin.id("rail-new-task"),

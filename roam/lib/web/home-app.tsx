@@ -7,6 +7,7 @@ import {
 	type Context,
 	type FolderPath,
 	PI_WORKSPACE,
+	sessionOf,
 	type ThingId,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
@@ -16,6 +17,7 @@ import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	type AppProps,
 	CodeIcon,
+	HostedView,
 	homePath,
 	navigate,
 	PolicyIcon,
@@ -25,13 +27,22 @@ import {
 	useHeld,
 	useMakeIn,
 	useMessages,
+	useThings,
 	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
+import { SessionFrame } from "@earendil-works/pi-roam/v1/web/coding";
 import type { HomeTileProps, PixelGlyph } from "@earendil-works/pi-roam/v1/web/home";
 import { firstOffered, ModelPicker, useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import { LocationPicker, useNearestDefaults } from "@earendil-works/pi-roam/v1/web/sessions";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CyberApp, type CyberMode, CyberSessionKind, CyberView, type GuiEngageInput } from "../../contract.ts";
+import {
+	CyberApp,
+	type CyberMode,
+	CyberSessionKind,
+	CyberTaskHub,
+	CyberView,
+	type GuiEngageInput,
+} from "../../contract.ts";
 import { messages } from "../../messages.ts";
 import type { HomeTaskItem } from "../graph/home-api.ts";
 import { CyberHomeTasks } from "../graph/home-api.ts";
@@ -47,6 +58,9 @@ import {
 } from "./shared-ui.tsx";
 
 const NO_READ = [] as const;
+const CHILDREN_READ = ["children"] as const;
+/** The place under Global that holds every Cyber task's session (keeps them out of the Coding rail's session list). */
+const CYBER_HUB_NAME = "Cyber 任务";
 
 /** 5x5 pixel shield glyph in the brand palette (cyan/blue body, yellow keyline, coral cross). */
 export const CYBER_HOME_GLYPH: PixelGlyph = {
@@ -135,6 +149,10 @@ export function openCyberRoutePath(path: string): void {
 			// Document may be gone after navigation in tests; nothing to do.
 		}
 	}, 1000);
+}
+
+function targetsEmpty(targets: readonly unknown[]): boolean {
+	return targets.length === 0;
 }
 
 function parseCommaList(raw: string): string[] {
@@ -241,8 +259,33 @@ function FinalizeCreatedTask({
 	return <FinalizeBody held={hold.held as unknown as CyberHubHeld} init={init} onDone={onDone} onFailed={onFailed} />;
 }
 
-/** Full-page Cyber app: quick-create form at the top and recent visible Swarm tasks below. */
-export function CyberHomeAppView(_props: AppProps) {
+/**
+ * Full-page Cyber app. An app draws whatever its address names (section 21 "Views, apps and routes"):
+ * a session below the hub is drawn by the coding session frame (chat + Cyber side panel), any other focused target
+ * by its own view through `HostedView`; no focus (the app's start, or the hub place itself) shows the task center.
+ */
+export function CyberHomeAppView(props: AppProps) {
+	const focus = props.focus;
+	const leafKind = props.path.at(-1)?.kind;
+	if (focus !== null && focus.kind === "workspace" && leafKind === SessionWorkspace.name) {
+		return <SessionFrame session={sessionOf(focus.workspace)} />;
+	}
+	if (focus !== null && focus.kind !== "workspace") {
+		return (
+			<HostedView
+				target={focus}
+				piece={props.route.inner}
+				onPiece={(piece, how) =>
+					how === "push" ? props.route.go(props.route.value, piece) : props.route.replace(props.route.value, piece)
+				}
+			/>
+		);
+	}
+	return <CyberHomeContent />;
+}
+
+/** The Cyber task center (the app's own page): quick-create form, migration card and recent Swarm tasks. */
+function CyberHomeContent() {
 	const [mode, setMode] = useState<"pentest" | "reverse">("pentest");
 	const [name, setName] = useState("pentest-engagement");
 	const nameEdited = useRef(false);
@@ -259,6 +302,9 @@ export function CyberHomeAppView(_props: AppProps) {
 	const [pending, setPending] = useState<PendingTaskInit | null>(null);
 	const [retryNonce, setRetryNonce] = useState(0);
 	const [recentTasks, setRecentTasks] = useState<HomeTaskItem[]>([]);
+	const [probedCyber, setProbedCyber] = useState<Record<string, string>>({});
+	const [migrating, setMigrating] = useState(false);
+	const [migrateNote, setMigrateNote] = useState<string | null>(null);
 	const tasksInFlightRef = useRef(false);
 
 	const Picker = useComponent(LocationPicker);
@@ -273,7 +319,21 @@ export function CyberHomeAppView(_props: AppProps) {
 	const createAction = useAction();
 	const { run: runTasksAction } = useAction();
 	const { machines, defaultId } = useMachineList(PI_WORKSPACE);
-	const piHold = useWorkspace(PI_WORKSPACE, NO_READ);
+	const piHold = useWorkspace(PI_WORKSPACE, CHILDREN_READ);
+	const rootChildren = piHold.kind === "ready" ? piHold.held.data.children.rows : [];
+	const hubId = rootChildren.find((c) => c.kind === CyberTaskHub.name)?.workspace ?? "";
+	const rootSessions = rootChildren.filter((c) => c.kind === SessionWorkspace.name && c.presence.kind === "present");
+	const onCyberProbe = useCallback((workspace: WorkspaceId, name: string) => {
+		setProbedCyber((prev) => (prev[workspace] === name ? prev : { ...prev, [workspace]: name }));
+	}, []);
+	// The hub's own Workspace (its make tick) lets a new Cyber task session be made right inside it.
+	const hubHold = useWorkspace(hubId ? (hubId as WorkspaceId) : undefined, NO_READ);
+	const hubMake =
+		hubHold.kind === "ready"
+			? ((hubHold.held as unknown as { can?: { make?: { makeWorkspace?: unknown } } }).can?.make as
+					| { makeWorkspace: (args: unknown, ctx: unknown) => Promise<{ workspace: WorkspaceId }> }
+					| undefined)
+			: undefined;
 	const tasksHold = useHeld(CyberHomeTasks, {}, NO_READ);
 	const tasksHoldRef = useRef(tasksHold);
 	tasksHoldRef.current = tasksHold;
@@ -322,6 +382,68 @@ export function CyberHomeAppView(_props: AppProps) {
 					| { makeWorkspace: (args: unknown, ctx: unknown) => Promise<{ workspace: WorkspaceId }> }
 					| undefined)
 			: undefined;
+	const parentMove =
+		piHold.kind === "ready"
+			? ((piHold.held as unknown as { can?: { move?: { moveWorkspace?: unknown } } }).can?.move as
+					| {
+							moveWorkspace: (
+								args: { workspace: WorkspaceId; to: WorkspaceId },
+								ctx: unknown,
+							) => Promise<unknown>;
+					  }
+					| undefined)
+			: undefined;
+	const pendingMigration = rootSessions
+		.filter((c) => probedCyber[c.workspace] !== undefined)
+		.map((c) => ({ workspace: c.workspace, name: c.name }));
+
+	const migrateSessions = async () => {
+		if (targetsEmpty(pendingMigration)) return;
+		if (!parentMake?.makeWorkspace || !parentMove?.moveWorkspace) {
+			setLocalError("当前账号没有移动工作区的权限（需要在 Global 与目标位置都有 Move 权限）。");
+			return;
+		}
+		const targets = pendingMigration;
+		setMigrating(true);
+		setMigrateNote(null);
+		setLocalError(null);
+		try {
+			const res = await createAction.run(async (ctx) => {
+				let hubWs: WorkspaceId | "" = hubId;
+				if (!hubWs) {
+					const madeHub = await parentMake.makeWorkspace(
+						{ kind: CyberTaskHub.name, name: CYBER_HUB_NAME, input: {} },
+						ctx,
+					);
+					hubWs = madeHub.workspace;
+				}
+				const moved: string[] = [];
+				const failed: string[] = [];
+				for (const s of targets) {
+					try {
+						await parentMove.moveWorkspace({ workspace: s.workspace, to: hubWs }, ctx);
+						moved.push(s.name);
+					} catch {
+						failed.push(s.name);
+					}
+				}
+				return { moved, failed };
+			});
+			if (res.kind !== "done") {
+				setLocalError(res.kind === "failed" ? res.error : "迁移请求未发出（另一个操作正在执行）。");
+				return;
+			}
+			setMigrateNote(
+				`已把 ${res.value.moved.length} 个 Cyber 任务移到「${CYBER_HUB_NAME}」空间${
+					res.value.failed.length > 0
+						? `；${res.value.failed.length} 个未能移动（可能缺少共享或移动权限）：${res.value.failed.join("、")}`
+						: ""
+				}。`,
+			);
+		} finally {
+			setMigrating(false);
+		}
+	};
 
 	const submitCreate = async () => {
 		setLocalError(null);
@@ -356,27 +478,66 @@ export function CyberHomeAppView(_props: AppProps) {
 					: {}),
 			...(targetPath.trim() ? { targetPath: targetPath.trim() } : {}),
 		};
+		const sessionInput = {
+			model: chosenModel ?? null,
+			...(cleanFolder && !bindExisting
+				? { location: { kind: "folder", location: { machine: machineId, folder: cleanFolder } } }
+				: {}),
+		};
 		const res = await createAction.run(async (ctx) => {
-			const madeWs = await parentMake.makeWorkspace(
-				{
-					kind: SessionWorkspace.name,
-					name: chosenName,
-					input: {
-						model: chosenModel ?? null,
-						...(cleanFolder && !bindExisting
-							? { location: { kind: "folder", location: { machine: machineId, folder: cleanFolder } } }
-							: {}),
-					},
-				},
-				ctx,
-			);
-			const sessionWs = madeWs.workspace;
+			// Every Cyber task lives inside the "Cyber 任务" place, so the Coding rail keeps only coding sessions.
+			let sessionWs: WorkspaceId | null = null;
+			let hubMoved = false;
+			let hubNote = "";
+			const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+			if (hubMake?.makeWorkspace) {
+				// Preferred: make the session directly inside the hub (the parent's Workspace.makeWorkspace).
+				try {
+					const madeWs = await hubMake.makeWorkspace(
+						{ kind: SessionWorkspace.name, name: chosenName, input: sessionInput },
+						ctx,
+					);
+					sessionWs = madeWs.workspace;
+					hubMoved = true;
+				} catch (err) {
+					hubNote = `直接建在「${CYBER_HUB_NAME}」失败：${errText(err)}`;
+				}
+			}
+			if (!sessionWs) {
+				// First task (no hub held yet) or the direct make was refused: make it at Global, then move it in.
+				const madeWs = await parentMake.makeWorkspace(
+					{ kind: SessionWorkspace.name, name: chosenName, input: sessionInput },
+					ctx,
+				);
+				sessionWs = madeWs.workspace;
+				let hubWs: WorkspaceId | "" = hubId;
+				if (!hubWs) {
+					const madeHub = await parentMake.makeWorkspace(
+						{ kind: CyberTaskHub.name, name: CYBER_HUB_NAME, input: {} },
+						ctx,
+					);
+					hubWs = madeHub.workspace;
+				}
+				if (hubWs && parentMove?.moveWorkspace) {
+					try {
+						await parentMove.moveWorkspace({ workspace: sessionWs, to: hubWs }, ctx);
+						hubMoved = true;
+					} catch (err) {
+						hubNote = `${hubNote ? `${hubNote}；` : ""}移入「${CYBER_HUB_NAME}」失败：${errText(err)}`;
+					}
+				}
+			}
 			const made = await makeIn(sessionWs, CyberSessionKind, { name: chosenName, input: { mode } }, ctx);
-			return { sessionWs, thing: made.thing };
+			return { sessionWs, thing: made.thing, hubMoved, hubNote };
 		});
 		if (res.kind !== "done") {
 			setLocalError(res.kind === "failed" ? res.error : "创建请求未发出（另一个操作正在执行）。");
 			return;
+		}
+		if (!res.value.hubMoved) {
+			setMigrateNote(
+				`新任务未能移入「${CYBER_HUB_NAME}」空间（仍在 Global 的 Coding 列表里）${res.value.hubNote ? `：${res.value.hubNote}` : "（可能缺少共享或移动权限）"}。`,
+			);
 		}
 		setPending({
 			workspace: res.value.sessionWs,
@@ -721,6 +882,45 @@ export function CyberHomeAppView(_props: AppProps) {
 				</Stack>
 			</div>
 
+			{rootSessions.map((s) => (
+				<CyberSessionProbe key={s.workspace} workspace={s.workspace} name={s.name} onCyber={onCyberProbe} />
+			))}
+
+			{pendingMigration.length > 0 || migrateNote ? (
+				<div className={styles.card} data-cyber="home-migrate-card" style={{ marginBottom: 16 }}>
+					<p className={styles.sectionTitle}>把 Cyber 任务从 Coding 列表搬进「{CYBER_HUB_NAME}」空间</p>
+					<p className={styles.subtle}>
+						下面这些会话是 Cyber 任务，但目前还挂在 Coding 侧栏的会话列表里；移到「{CYBER_HUB_NAME}
+						」空间后，Coding 侧栏里只会剩编码会话，Cyber 任务统一收进这个空间。
+					</p>
+					{pendingMigration.length > 0 ? (
+						<div className={styles.row} style={{ flexWrap: "wrap", marginTop: 4 }}>
+							{pendingMigration.map((s) => (
+								<span key={s.workspace} className={styles.monoChip}>
+									{s.name || s.workspace.slice(0, 8)}
+								</span>
+							))}
+						</div>
+					) : null}
+					<div className={styles.row} style={{ marginTop: 6 }}>
+						<Button
+							density="compact"
+							hierarchy="primary"
+							disabled={migrating || createAction.pending || pendingMigration.length === 0}
+							data-cyber="home-migrate-btn"
+							onClick={() => void migrateSessions()}
+						>
+							移到「{CYBER_HUB_NAME}」空间（{pendingMigration.length}）
+						</Button>
+						{migrateNote ? (
+							<span className={styles.fieldHint} data-cyber="home-migrate-note">
+								{migrateNote}
+							</span>
+						) : null}
+					</div>
+				</div>
+			) : null}
+
 			<div className={styles.card}>
 				<div className={styles.row} style={{ justifyContent: "space-between" }}>
 					<strong>我可见的蜂群任务记录</strong>
@@ -774,4 +974,22 @@ export function CyberHomeAppView(_props: AppProps) {
 			</div>
 		</div>
 	);
+}
+
+/** Reports a Global session child that is actually a Cyber task (has a CyberSessionKind thing), for the hub migration card. */
+function CyberSessionProbe({
+	workspace,
+	name,
+	onCyber,
+}: {
+	readonly workspace: WorkspaceId;
+	readonly name: string;
+	readonly onCyber: (workspace: WorkspaceId, name: string) => void;
+}) {
+	const listed = useThings(workspace, { kind: CyberSessionKind });
+	const isCyber = listed.kind === "ready" && listed.rows.length > 0;
+	useEffect(() => {
+		if (isCyber) onCyber(workspace, name);
+	}, [isCyber, workspace, name, onCyber]);
+	return null;
 }

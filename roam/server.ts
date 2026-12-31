@@ -10,9 +10,10 @@ import {
 	type PiRoamPrincipal,
 	type Static,
 } from "@earendil-works/pi-roam/v1";
-import { serveRequestTypes, thingServer } from "@earendil-works/pi-roam/v1/server";
+import { serveRequestTypes, thingServer, workspaceServer } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
 import {
+	CyberApp,
 	CyberBashApproval,
 	type CyberEnterInput,
 	CyberGuiData as CyberGuiSchema,
@@ -20,6 +21,7 @@ import {
 	type CyberScopeChange,
 	CyberSessionKind,
 	CyberStateData as CyberStateSchema,
+	CyberTaskHub,
 	DEFAULT_CYBER_GUI,
 	DEFAULT_CYBER_STATE,
 	DEFAULT_LEDGER_VIEW,
@@ -84,6 +86,11 @@ const cloneLedger = (value: typeof DEFAULT_LEDGER_VIEW) =>
 	JSON.parse(JSON.stringify(value)) as typeof DEFAULT_LEDGER_VIEW;
 
 export default defineFacet((host, self) => {
+	// Registers the "Cyber 任务" hub workspace kind (holds every Cyber task session under one place in the rail);
+	// like the team recipe's hub, it opens with the plugin's app from its first commit (docs/recipes.md "I want an app").
+	workspaceServer(host, CyberTaskHub, {
+		making: async () => ({ opensWith: { kind: "app", app: CyberApp } }),
+	});
 	serveGraphStore(host);
 	serveCyberGraphRemotesOnServer(host);
 	serveCyberHomeTasksOnServer(host);

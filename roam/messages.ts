@@ -26,6 +26,7 @@ export const messages = cyberPlugin.messages({
 		saveScope: "Save scope",
 		homeAppTitle: "Cyber tasks",
 		homeTileTitle: "Cyber",
+		taskHubTitle: "Cyber tasks",
 	},
 	"zh-Hans": {
 		kindTitle: "Cyber 会话",
@@ -50,5 +51,6 @@ export const messages = cyberPlugin.messages({
 		saveScope: "保存范围",
 		homeAppTitle: "Cyber 任务",
 		homeTileTitle: "Cyber 任务",
+		taskHubTitle: "Cyber 任务",
 	},
 });

@@ -502,6 +502,16 @@ export const CyberSessionThingIdSchema = str<CyberSessionThingId>();
 export const CyberView = cyberPlugin.view("session");
 export const CyberApp = cyberPlugin.app("app");
 
+/**
+ * The Cyber tasks hub: a place (not a session) that holds every Cyber task's session workspace, so the Coding app's
+ * rail keeps only coding sessions and lists all Cyber tasks under this one place instead.
+ */
+export const CyberTaskHub = cyberPlugin.workspace("task-hub", {
+	leaf: false,
+	make: { atLeast: editor, for: "people" },
+	input: obj({}),
+});
+
 export const CyberBashApproval = cyberPlugin.request("bash-approval", {
 	version: 1,
 	input: obj({
