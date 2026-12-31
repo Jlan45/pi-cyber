@@ -5,19 +5,20 @@
 // that opens the matching Cyber side entry; the swarm part carries the agents' working mark while workers run.
 // Layout only in its module; every part is an Elanor component.
 
-import { Chip as ElanorChip, Stack, Text } from "@earendil-works/elanor-react";
+import { Button, Chip as ElanorChip, KeyValue, Stack } from "@earendil-works/elanor-react";
 import type { SessionId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import {
 	inEffectOf,
-	PolicyIcon,
+	Popover,
 	type Read,
 	type ThingViewProps,
 	useAction,
 	useHeld,
+	usePopup,
 	useThings,
 } from "@earendil-works/pi-roam/v1/web";
 import { type ComposerButtonProps, useSessionSide, WorkingMark } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CyberSessionKind, type CyberStateData } from "../../contract.ts";
 import { CyberControlPane, CyberSwarmPane } from "../../contract.web.ts";
 import { CYBER_CONTROL_START, CYBER_SWARM_START } from "./cyber-pane-route.ts";
@@ -150,13 +151,16 @@ function useLiveRun(held: CyberHeld | undefined, session: SessionId | undefined)
 	return { snapshot, refresh: () => setTick((n) => n + 1) };
 }
 
-/** The status line under the composer; renders nothing for a session without a Cyber thing. */
+/** The status chip under the composer; renders nothing for a session without a Cyber thing. */
 export function CyberStatusBar({ where }: ComposerButtonProps) {
 	const session = where.session;
 	const hold = useSessionCyberHold(session as SessionId, CYBER_READ_GUI);
 	const side = useSessionSide();
+	const popup = usePopup();
 	const ready = hold.kind === "ready" ? hold.held : undefined;
 	const { snapshot } = useLiveRun(ready, session ?? undefined);
+	// The composer's column: the popover's anchor, so it is as wide as the composer.
+	const line = useRef<HTMLDivElement>(null);
 	if (!session || !ready) return null;
 
 	const state: CyberStateData = ready.data.cyber;
@@ -168,8 +172,19 @@ export function CyberStatusBar({ where }: ComposerButtonProps) {
 	const candidate = ledger.findings.filter((f) => f.status === "candidate").length;
 	const latest = snapshot?.recentActivity?.[0];
 	const working = run !== null && run.status === "running" && !run.paused && (counts?.running ?? 0) > 0;
-	const openControl = () => side?.open(CyberControlPane, CYBER_CONTROL_START);
-	const openSwarm = () => side?.open(CyberSwarmPane, CYBER_SWARM_START);
+	const openControl = () => {
+		popup.onOpenChange(false);
+		side?.open(CyberControlPane, CYBER_CONTROL_START);
+	};
+	const openSwarm = () => {
+		popup.onOpenChange(false);
+		side?.open(CyberSwarmPane, CYBER_SWARM_START);
+	};
+	const swarmWords = run
+		? run.status === "running" && counts
+			? `${counts.running} 运行 · ${counts.done} 完成`
+			: runStatusText(run)
+		: "空闲";
 
 	return (
 		<div
@@ -177,68 +192,104 @@ export function CyberStatusBar({ where }: ComposerButtonProps) {
 			data-cyber-status-bar
 			data-cyber-status-mode={state.mode}
 			data-cyber-status-run={run?.status ?? "none"}
+			ref={line}
 		>
-			<Stack direction="row" align="center" gap="xSmall" wrap="wrap">
-				<ElanorChip.Root
-					variant="soft"
-					density="compact"
-					semantic={state.mode === "off" ? "neutral" : state.mode === "pentest" ? "warning" : "neutral"}
+			<Popover.Root popup={popup}>
+				<Popover.Trigger
 					render={
-						<button
-							type="button"
-							aria-label="打开 Cyber 设置"
-							onClick={openControl}
-							data-cyber-status-mode-chip
+						<ElanorChip.Root
+							className={styles.summary}
+							data-cyber-status-chip
+							data-cyber-status-state={working ? "running" : "resting"}
+							render={
+								<button
+									type="button"
+									aria-label={`Cyber ${modeLabel(state.mode)}，蜂群${swarmWords}，查看状态`}
+								/>
+							}
+							variant="soft"
 						/>
-					}
-				>
-					<ElanorChip.Icon>
-						<PolicyIcon />
-					</ElanorChip.Icon>
-					<ElanorChip.Label>
-						Cyber · {modeLabel(state.mode)}
-						{state.engagementName ? ` · ${state.engagementName}` : ""}
-					</ElanorChip.Label>
-				</ElanorChip.Root>
-				<ElanorChip.Root
-					variant="soft"
-					density="compact"
-					semantic={run?.status === "failed" ? "negative" : working ? "positive" : "neutral"}
-					render={
-						<button type="button" aria-label="打开 Cyber 蜂群" onClick={openSwarm} data-cyber-status-swarm-chip />
 					}
 				>
 					<ElanorChip.Icon>
 						<WorkingMark working={working} />
 					</ElanorChip.Icon>
 					<ElanorChip.Label>
-						蜂群 {runStatusText(run)}
-						{run
-							? ` · 第 ${run.roundNo} 轮${counts ? ` · 开 ${counts.open} / 跑 ${counts.running} / 成 ${counts.done} / 阻 ${counts.blocked}` : ""}${
-									run.status === "running"
-										? ` · 已运行 ${elapsedText(Date.now() - run.createdAt)}`
-										: run.completedAt
-											? ` · 历时 ${elapsedText(run.completedAt - run.createdAt)}`
-											: ""
-								}`
-							: ""}
+						<span className={styles.title}>Cyber · {modeLabel(state.mode)}</span>
+						<span className={styles.count}>蜂群 {swarmWords}</span>
 					</ElanorChip.Label>
-				</ElanorChip.Root>
-				<Text className={styles.part}>
-					实证 {verified} · 候选 {candidate}
-				</Text>
-				<Text className={styles.part}>
-					范围 {state.inScope.length} in / {state.outOfScope.length} out
-				</Text>
-				{latest ? (
-					<Text
-						className={`${styles.part} ${styles.latest} ${latest.isError ? styles.error : ""}`}
-						title={latest.summary}
+				</Popover.Trigger>
+				<Popover.Portal>
+					<Popover.Positioner
+						align="start"
+						anchor={line}
+						className={styles.trayPlace}
+						collisionAvoidance={{ side: "none" }}
+						side="top"
 					>
-						最近：{latest.summary}
-					</Text>
-				) : null}
-			</Stack>
+						<Popover.Popup className={styles.tray} data-cyber-status-tray>
+							<Popover.Title className={styles.trayTitle}>Cyber 状态</Popover.Title>
+							<KeyValue.Grid className={styles.facts}>
+								<KeyValue.Key>工作区</KeyValue.Key>
+								<KeyValue.Value>
+									{state.engagementName || "未命名"}
+									{state.workspaceDir ? <span className={styles.muted}> · {state.workspaceDir}</span> : null}
+								</KeyValue.Value>
+								<KeyValue.Key>蜂群</KeyValue.Key>
+								<KeyValue.Value>
+									{run
+										? `${runStatusText(run)} · 第 ${run.roundNo} 轮${
+												counts
+													? ` · 开 ${counts.open} / 跑 ${counts.running} / 成 ${counts.done} / 阻 ${counts.blocked}`
+													: ""
+											} · ${
+												run.status === "running"
+													? `已运行 ${elapsedText(Date.now() - run.createdAt)}`
+													: run.completedAt
+														? `历时 ${elapsedText(run.completedAt - run.createdAt)}`
+														: ""
+											}`
+										: "空闲：没有运行记录"}
+								</KeyValue.Value>
+								<KeyValue.Key>证据</KeyValue.Key>
+								<KeyValue.Value>
+									实证 {verified} · 候选 {candidate}
+								</KeyValue.Value>
+								<KeyValue.Key>范围</KeyValue.Key>
+								<KeyValue.Value>
+									{state.inScope.length} in / {state.outOfScope.length} out
+								</KeyValue.Value>
+								{latest ? (
+									<>
+										<KeyValue.Key>最近</KeyValue.Key>
+										<KeyValue.Value className={latest.isError ? styles.error : undefined}>
+											{latest.summary}
+										</KeyValue.Value>
+									</>
+								) : null}
+							</KeyValue.Grid>
+							<Stack direction="row" gap="xSmall">
+								<Button
+									density="compact"
+									hierarchy="secondary"
+									onClick={openControl}
+									data-cyber-status-open-settings
+								>
+									打开 Cyber 设置
+								</Button>
+								<Button
+									density="compact"
+									hierarchy="secondary"
+									onClick={openSwarm}
+									data-cyber-status-open-swarm
+								>
+									打开 Cyber 蜂群
+								</Button>
+							</Stack>
+						</Popover.Popup>
+					</Popover.Positioner>
+				</Popover.Portal>
+			</Popover.Root>
 		</div>
 	);
 }

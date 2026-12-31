@@ -1,23 +1,80 @@
-/* The Cyber status line under the composer: one wrapping row of chips and quiet text, Elanor tokens only. */
+/* The Cyber status chip under the composer, drawn as the subagents' summary is (subagents.module.css): a line in the
+ * transcript's dock with the composer's column, one soft chip with the composer's corners (its working mark, its title,
+ * the swarm's words in the secondary colour), and a popover above it as wide as the composer holding the facts and the
+ * two entries. Elanor tokens only. */
 
 .bar {
 	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
 	min-inline-size: 0;
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-secondary);
 }
 
-.part {
-	color: var(--semantic-color-text-secondary);
-	font: var(--semantic-typography-ui-tertiary);
+.summary {
+	max-inline-size: 100%;
+	/* Match the composer's corners instead of Elanor's soft pill. */
+	border-radius: var(--semantic-dimension-radius-small);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.title {
+	overflow: hidden;
+	color: var(--semantic-color-text-primary);
+	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
+.count {
+	flex: none;
+	color: var(--semantic-color-text-secondary);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* The words after the title, after a middle dot a screen reader leaves out. */
+.title + .count::before {
+	content: "·" / "";
+	padding-inline: var(--semantic-dimension-space-gap-x-small);
+	color: var(--semantic-color-text-secondary);
+}
+
+/* The popover's place above the chip: as far from it as the chip is from the composer's field. */
+.trayPlace {
+	--cyber-tray-gap: calc(var(--semantic-dimension-space-gap-small) + var(--semantic-dimension-space-padding-small));
+	padding-block-end: var(--cyber-tray-gap);
+}
+
+.tray {
+	gap: var(--semantic-dimension-space-gap-medium);
+	/* As wide as the composer's column, and at least a readable width (the chip itself is narrow). */
+	inline-size: max(var(--anchor-width, 0px), 28rem);
+	max-inline-size: var(--available-width);
+	max-block-size: calc(var(--available-height) - var(--cyber-tray-gap));
+	overflow: auto;
+}
+
+.trayTitle {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.facts {
+	gap-block: var(--semantic-dimension-space-gap-x-small);
+}
+
+/* The latest step: a few lines at most, the rest cut with an ellipsis; its whole text is in the title attribute. */
 .latest {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
 	overflow: hidden;
-	text-overflow: ellipsis;
-	min-inline-size: 0;
-	flex: 1 1 8rem;
+	overflow-wrap: anywhere;
+}
+
+.muted {
+	color: var(--semantic-color-text-secondary);
 }
 
 .error {
