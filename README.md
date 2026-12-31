@@ -268,6 +268,13 @@ roam/
 - **Cyber 设置** 侧栏（`CyberControlPane`）：模式、范围护栏、目标与执行、证据、逆向工具等控制页，每页一个 tab。
 - **Cyber 蜂群** 侧栏（`CyberSwarmPane`）：双图图谱画板、树、步骤时间线等蜂群展示，和设置分开停靠，图可以单独放在聊天旁边。
 
+### 蜂群 worker 在两个宿主里的实现
+
+两个宿主的「子代理」能力不同，蜂群 worker 的落地方式也不同：
+
+- **Pi Roam（GUI）**：Planner / Worker 会话在创建或复用时通过会话 agent thing 的 `addAgent` 注册为 Pi Roam 官方 subagent（名字 `swarm <run 尾 8 位> planner` / `swarm <run 尾 8 位> #<意图序号>`，带解析后的模型），因此直接出现在官方的 SubagentsBar、子代理列表和标签页里（可看实时对话、可直接发消息）；run 结束后 `archiveRun` 归档这些行，恢复 run 时自动恢复。实现见 `roam/lib/graph/worker-exec.ts`。
+- **经典 Pi CLI**：Pi（含 1.12.0）没有内置的官方 subagents（只附带一个起子进程的示例扩展），所以经典侧继续使用自研的编排器 `extensions/swarm/`（`tests/swarm-orchestrator.test.ts` 覆盖），不依赖任何第三方 subagent 包。
+
 ## 本地调试
 
 加载整个插件包：
