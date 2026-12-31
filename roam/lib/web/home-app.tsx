@@ -3,13 +3,7 @@
 // (and optional initial scope and dual-graph swarm run), then opens the Cyber console or session.
 
 import { Button, Stack } from "@earendil-works/elanor-react";
-import {
-	type FolderPath,
-	PI_WORKSPACE,
-	type SessionId,
-	type ThingId,
-	type WorkspaceId,
-} from "@earendil-works/pi-roam/v1";
+import { type FolderPath, PI_WORKSPACE, type ThingId, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import type { Location } from "@earendil-works/pi-roam/v1/harness";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
@@ -23,7 +17,6 @@ import {
 	useAction,
 	useComponent,
 	useHeld,
-	useLinks,
 	useMakeIn,
 	useMessages,
 	useWorkspace,
@@ -104,6 +97,27 @@ export function CyberNewTaskRailButton() {
 	);
 }
 
+function taskRoutePath(init: { workspace: WorkspaceId; thing?: ThingId }, which: "cyber" | "session"): string {
+	const base = `/at/w/${encodeURIComponent(String(init.workspace))}`;
+	if (which === "cyber" && init.thing) {
+		return `${base}/t/${encodeURIComponent(String(init.thing))}?view=${encodeURIComponent(String(CyberView))}`;
+	}
+	return base;
+}
+
+/** Navigates via the page router's navigate(); falls back to a full location load if still on this app after 1s. */
+export function openCyberRoutePath(path: string): void {
+	navigate(path);
+	setTimeout(() => {
+		try {
+			const stillHere = Boolean(document.querySelector('[data-cyber="home-cyber-app"]'));
+			if (stillHere) window.location.assign(path);
+		} catch {
+			// Document may be gone after navigation in tests; nothing to do.
+		}
+	}, 1000);
+}
+
 function parseCommaList(raw: string): string[] {
 	return [
 		...new Set(
@@ -139,13 +153,18 @@ function FinalizeBody({
 }) {
 	const { runEdit } = useHubActions(held);
 	const startedRef = useRef(false);
+	const cbsRef = useRef({ onDone, onFailed });
+	cbsRef.current = { onDone, onFailed };
+	const runEditRef = useRef(runEdit);
+	runEditRef.current = runEdit;
 	const [step, setStep] = useState("正在创建安全测试工作区目录与 scope.json…");
 
 	useEffect(() => {
 		if (startedRef.current) return;
 		startedRef.current = true;
+		const runEditFn = runEditRef.current;
 		void (async () => {
-			const res = await runEdit(async (m, ctx) => {
+			const res = await runEditFn(async (m, ctx) => {
 				await m.engageGui(init.engageArgs, ctx);
 				if (init.inScope.length > 0) {
 					await m.saveScopeGui({ inScope: init.inScope }, ctx);
@@ -171,13 +190,13 @@ function FinalizeBody({
 						: res && res.kind === "busy"
 							? "另一个初始化操作正在进行，请稍候重试。"
 							: "初始化未完成（当前账号可能没有 Edit 权限）。";
-				onFailed(msg);
+				cbsRef.current.onFailed(msg);
 				return;
 			}
-			setStep("初始化完成，正在打开…");
-			onDone();
+			setStep("已创建完成，正在打开页面…（若未自动跳转请点击下方按钮）");
+			cbsRef.current.onDone();
 		})();
-	}, [init, onDone, onFailed, runEdit]);
+	}, [init]);
 
 	return <Banner data-cyber="home-task-finalizing">{step}</Banner>;
 }
@@ -223,7 +242,6 @@ export function CyberHomeAppView(_props: AppProps) {
 
 	const Picker = useComponent(LocationPicker);
 	const makeIn = useMakeIn();
-	const links = useLinks();
 	const createAction = useAction();
 	const tasksAction = useAction();
 	const { machines, defaultId } = useMachineList(PI_WORKSPACE);
@@ -336,15 +354,8 @@ export function CyberHomeAppView(_props: AppProps) {
 
 	const handleInitDone = useCallback(() => {
 		if (!pending) return;
-		if (pending.afterOpen === "cyber" && pending.thing) {
-			links.open(
-				{ kind: "thing", workspace: pending.workspace, thing: pending.thing },
-				{ kind: "view", view: CyberView },
-			);
-		} else {
-			links.open({ kind: "workspace", workspace: pending.workspace as SessionId });
-		}
-	}, [links, pending]);
+		openCyberRoutePath(taskRoutePath(pending, pending.afterOpen));
+	}, [pending]);
 
 	const handleInitFailed = useCallback((msg: string) => {
 		setLocalError(`工作区已创建，但初始化未完成：${msg}。可直接点下方“打开该任务”手动完成配置。`);
@@ -352,11 +363,12 @@ export function CyberHomeAppView(_props: AppProps) {
 
 	const openItem = (item: HomeTaskItem) => {
 		const ws = item.session as WorkspaceId;
-		if (item.thing) {
-			links.open({ kind: "thing", workspace: ws, thing: item.thing as ThingId }, { kind: "view", view: CyberView });
-		} else {
-			links.open({ kind: "workspace", workspace: ws as SessionId });
-		}
+		openCyberRoutePath(
+			taskRoutePath(
+				{ workspace: ws, ...(item.thing ? { thing: item.thing as ThingId } : {}) },
+				item.thing ? "cyber" : "session",
+			),
+		);
 	};
 
 	const statusLabel = (st: string): string => {
@@ -589,7 +601,7 @@ export function CyberHomeAppView(_props: AppProps) {
 									density="compact"
 									hierarchy="secondary"
 									onClick={() => {
-										links.open({ kind: "workspace", workspace: pending.workspace });
+										openCyberRoutePath(taskRoutePath(pending, "session"));
 									}}
 									data-cyber="home-task-manual-open-session"
 								>
@@ -599,10 +611,7 @@ export function CyberHomeAppView(_props: AppProps) {
 									density="compact"
 									hierarchy="tertiary"
 									onClick={() => {
-										links.open(
-											{ kind: "thing", workspace: pending.workspace, thing: pending.thing },
-											{ kind: "view", view: CyberView },
-										);
+										openCyberRoutePath(taskRoutePath(pending, "cyber"));
 									}}
 									data-cyber="home-task-manual-open-cyber"
 								>
