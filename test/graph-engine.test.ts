@@ -43,7 +43,7 @@ type TurnHandler = (args: TurnCall, ctx: TurnContext) => Promise<SessionTurnResu
 class FakeSessionExecutor implements SessionExecutor {
 	readonly archiveRunCalls: string[] = [];
 	readonly archiveIntentCalls: string[] = [];
-	async archiveRun(input: { runId: string }): Promise<void> {
+	async archiveRun(input: { session: string; runId: string }): Promise<void> {
 		this.archiveRunCalls.push(input.runId);
 	}
 	async archiveIntent(input: { conversation: string }): Promise<void> {
