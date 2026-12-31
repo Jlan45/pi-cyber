@@ -82,7 +82,7 @@ export function CyberSelect({
 
 export type CyberHubHeld = ThingViewProps<typeof CyberSessionKind, readonly ["cyber", "gui"]>["held"];
 export type CyberEditMethods = NonNullable<CyberHubHeld["can"]["edit"]>;
-export { type HubTabId, TAB_ITEMS } from "./cyber-pane-route.ts";
+export { type ControlTabId, type HubTabId, TAB_ITEMS } from "./cyber-pane-route.ts";
 
 export const BUILTIN_MCP_NAMES = ["ghidra", "ida-pro", "rizin", "jadx", "apk", "ipa"] as const;
 

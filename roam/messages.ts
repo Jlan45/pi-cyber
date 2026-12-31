@@ -6,7 +6,8 @@ export const messages = cyberPlugin.messages({
 	en: {
 		kindTitle: "Cyber session",
 		view: "Cyber workspace",
-		sideTitle: "Cyber control",
+		sideTitle: "Cyber settings",
+		swarmTitle: "Cyber swarm",
 		sideRouteLabel: "Cyber",
 		hudLabel: "Cyber mode",
 		suggestionTitle: "Cyber commands",
@@ -31,7 +32,8 @@ export const messages = cyberPlugin.messages({
 	"zh-Hans": {
 		kindTitle: "Cyber 会话",
 		view: "Cyber 工作区",
-		sideTitle: "Cyber 控制",
+		sideTitle: "Cyber 设置",
+		swarmTitle: "Cyber 蜂群",
 		sideRouteLabel: "Cyber",
 		hudLabel: "Cyber 模式",
 		suggestionTitle: "Cyber 指令",

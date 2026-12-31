@@ -38,8 +38,18 @@ import {
 	CyberTaskHub,
 	CyberView,
 } from "./contract.ts";
-import { CyberControlPane } from "./contract.web.ts";
-import { CYBER_PANE_START, type CyberPaneSpot, cyberPaneRoute, cyberPaneTitle } from "./lib/web/cyber-pane-route.ts";
+import { CyberControlPane, CyberSwarmPane } from "./contract.web.ts";
+import {
+	CYBER_CONTROL_START,
+	CYBER_SWARM_START,
+	type CyberControlSpot,
+	type CyberSwarmSpot,
+	cyberControlRoute,
+	cyberControlTitle,
+	cyberSwarmRoute,
+	cyberSwarmTitle,
+	type SwarmViewId,
+} from "./lib/web/cyber-pane-route.ts";
 import { BashApprovalForm, ScopeApprovalForm } from "./lib/web/forms.tsx";
 import { CyberHomeAppView, CyberHomeTile, CyberNewTaskRailButton } from "./lib/web/home-app.tsx";
 import { CyberHubConnected, CyberHubModal, CyberHubView } from "./lib/web/hub.tsx";
@@ -102,16 +112,29 @@ export default defineFacet((_host, self) => {
 
 	self.contribute(SessionParts, [
 		{ slot: "header", part: cyberPlugin.id("session-chip"), component: CyberHeaderItem },
-		// A tab per Cyber page (`tabs: "each"`, as the File pane is a tab per file): "证据" and "蜂群协同" open as tabs of
-		// their own in the session's area, each moved to a pane of its own from its tab menu; the piece names the page.
+		// Two entries, settings apart from display, each a tab per piece (`tabs: "each"`, as the File pane is a tab per
+		// file): "Cyber 设置" holds the control pages (mode, scope, targets, evidence, tools), "Cyber 蜂群" the swarm
+		// display (graph board, tree, steps…), so the graph can sit in a pane of its own beside the chat while the scope
+		// form stays in another. The piece names the page or the view. The swarm display groups its views in one pane
+		// that later views don't join (as the Files pane does), keeping the graph in sight.
 		sidePart({
 			token: CyberControlPane,
 			title: messages.message("sideTitle"),
 			icon: TerminalIcon,
-			component: CyberSidePanel,
-			route: cyberPaneRoute,
+			component: CyberControlSidePanel,
+			route: cyberControlRoute,
 			tabs: "each",
-			tabTitle: cyberPaneTitle,
+			tabTitle: cyberControlTitle,
+		}),
+		sidePart({
+			token: CyberSwarmPane,
+			title: messages.message("swarmTitle"),
+			icon: PolicyIcon,
+			component: CyberSwarmSidePanel,
+			route: cyberSwarmRoute,
+			tabs: "each",
+			tabTitle: cyberSwarmTitle,
+			placement: "grouped",
 		}),
 	]);
 
@@ -221,27 +244,75 @@ function CyberHeaderItem({ session }: { readonly session: SessionId }) {
 	);
 }
 
-/** The session area's Cyber view: the page its piece names, a change of page a move of its route (a tab per piece). */
-function CyberSidePanel({
-	session,
-	route,
-}: {
-	readonly session: SessionId;
-	readonly route: ViewRoute<CyberPaneSpot | undefined>;
-}) {
+/** What the control pages hand the swarm display when they send the person there: a goal preset, read once on opening. */
+let swarmPreset: { readonly id: string; readonly nonce: number } | null = null;
+
+/** The Cyber thing of `session` and, in a session area, what opens its full console as a view ("放大窗口"). */
+function useCyberThing(session: SessionId) {
 	const side = useSessionSide();
 	const workspace = session as unknown as WorkspaceId;
 	const listed = useThings(workspace, { kind: CyberSessionKind });
 	const row = listed.kind === "ready" ? inEffectOf(listed.rows, CYBER_KIND) : undefined;
-	// "放大窗口" in an area: the session's Cyber thing opens as a view of its own (the full console), by its id.
 	const onExpand = side !== undefined && row ? () => side.open(row.thing) : undefined;
-	const onTabChange = useCallback((tab: HubTabId) => route.go({ tab }), [route]);
+	return { onExpand, side };
+}
+
+/** The session area's "Cyber 设置" view: the page its piece names; a change of page is a move of its route (a tab per piece). */
+function CyberControlSidePanel({
+	session,
+	route,
+}: {
+	readonly session: SessionId;
+	readonly route: ViewRoute<CyberControlSpot | undefined>;
+}) {
+	const { onExpand, side } = useCyberThing(session);
+	const onTabChange = useCallback((tab: HubTabId) => route.go({ tab: tab as CyberControlSpot["tab"] }), [route]);
+	// "蜂群协同" from a control page opens the swarm entry (with the goal preset the page chose); only the modal, with no
+	// area, shows the swarm in place.
+	const onOpenSwarm =
+		side === undefined
+			? undefined
+			: (presetId?: string) => {
+					swarmPreset = presetId ? { id: presetId, nonce: Date.now() } : null;
+					side.open(CyberSwarmPane);
+				};
 	return (
 		<SafeBoundary>
 			<CyberHubConnected
 				session={session}
-				tab={route.value?.tab ?? CYBER_PANE_START.tab}
+				group="control"
+				tab={route.value?.tab ?? CYBER_CONTROL_START.tab}
 				onTabChange={onTabChange}
+				{...(onExpand ? { onExpand } : {})}
+				{...(onOpenSwarm ? { onOpenSwarm } : {})}
+			/>
+		</SafeBoundary>
+	);
+}
+
+/** The session area's "Cyber 蜂群" view: the swarm display at the view its piece names (a tab per view). */
+function CyberSwarmSidePanel({
+	session,
+	route,
+}: {
+	readonly session: SessionId;
+	readonly route: ViewRoute<CyberSwarmSpot | undefined>;
+}) {
+	const { onExpand } = useCyberThing(session);
+	const [presetRequest] = useState(() => {
+		const preset = swarmPreset;
+		swarmPreset = null;
+		return preset;
+	});
+	const onSwarmViewChange = useCallback((view: SwarmViewId) => route.go({ view }), [route]);
+	return (
+		<SafeBoundary>
+			<CyberHubConnected
+				session={session}
+				group="swarm"
+				presetRequest={presetRequest}
+				swarmView={route.value?.view ?? CYBER_SWARM_START.view}
+				onSwarmViewChange={onSwarmViewChange}
 				{...(onExpand ? { onExpand } : {})}
 			/>
 		</SafeBoundary>
