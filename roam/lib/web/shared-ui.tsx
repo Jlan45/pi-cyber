@@ -19,7 +19,7 @@ export const TAB_ITEMS: readonly { id: HubTabId; label: string }[] = [
 	{ id: "overview", label: "概览" },
 	{ id: "scope", label: "范围护栏" },
 	{ id: "targets", label: "目标与执行" },
-	{ id: "ledger", label: "渗透台账" },
+	{ id: "ledger", label: "证据" },
 	{ id: "mcp", label: "逆向工具" },
 	{ id: "swarm", label: "蜂群协同" },
 ];

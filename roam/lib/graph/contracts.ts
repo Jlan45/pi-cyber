@@ -70,6 +70,8 @@ export const CYBER_GRAPH_STORE_METHODS = [
 	"listFindings",
 	"resolveCaller",
 	"runGoalMetState",
+	"sessionGraphLedger",
+	"setGraphFindingStatus",
 ] as const;
 
 export type CyberGraphStoreMethodName = (typeof CYBER_GRAPH_STORE_METHODS)[number];

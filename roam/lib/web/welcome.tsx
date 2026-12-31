@@ -110,7 +110,7 @@ export function WelcomeScreen({
 				</div>
 				<h2 className={styles.welcomeTitle}>Cyber 安全工作台</h2>
 				<p className={styles.subtle}>
-					选择一个工作模式并创建隔离工作区。范围护栏、授权审批、渗透台账、逆向 MCP
+					选择一个工作模式并创建隔离工作区。范围护栏、授权审批、证据、逆向 MCP
 					与蜂群协同都可以在图形界面中直接操作。
 				</p>
 			</div>
@@ -127,9 +127,7 @@ export function WelcomeScreen({
 						<PolicyIcon />
 					</span>
 					<span className={styles.cardTitle}>渗透测试 Pentest</span>
-					<span className={styles.subtle}>
-						授权范围与噪音护栏、证据台账、漏洞实证追踪、Markdown 报告与协同蜂群。
-					</span>
+					<span className={styles.subtle}>授权范围与噪音护栏、证据、漏洞实证追踪、Markdown 报告与协同蜂群。</span>
 				</button>
 				<button
 					type="button"
@@ -255,7 +253,7 @@ export function WelcomeScreen({
 
 					<p className={styles.fieldHint}>
 						{mode === "pentest"
-							? "创建后将显示授权范围编辑、范围检查、渗透台账与报告导出。"
+							? "创建后将显示授权范围编辑、范围检查、证据与报告导出。"
 							: "创建后将管理 Ghidra/IDA/Rizin 等 MCP 工具、样本切换与自定义 MCP。"}
 					</p>
 

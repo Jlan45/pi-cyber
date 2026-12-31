@@ -231,7 +231,7 @@ rl.on("line", (line) => {
 	// 5. Ledger tab: refresh and render report via GUI buttons; report markdown appears on disk.
 	await browser.click('[data-cyber-tab="ledger"]');
 	await browser.click("[data-cyber-ledger-refresh]");
-	await waitUntil(browser, `document.body.textContent?.includes("台账已刷新")`, "ledger refresh completed");
+	await waitUntil(browser, `document.body.textContent?.includes("证据已刷新")`, "ledger refresh completed");
 	await waitUntil(
 		browser,
 		`(() => { const b = document.querySelector("[data-cyber-ledger-report]"); return b && !b.disabled && b.getAttribute("aria-busy") !== "true"; })()`,

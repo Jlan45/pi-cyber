@@ -25,10 +25,12 @@ import {
 	DEFAULT_LEDGER_VIEW,
 } from "./contract.ts";
 import { checkScope } from "./lib/core/scope-core.ts";
-import { writeJsonEnv, writeTextEnv } from "./lib/env-fs.ts";
+import { readTextEnv, writeJsonEnv, writeTextEnv } from "./lib/env-fs.ts";
 import { CyberEngineControl, serveCyberGraphRemotesOnServer } from "./lib/graph/engine-host.ts";
 import { serveCyberHomeTasksOnServer } from "./lib/graph/home-api.ts";
+import { countEvidenceStats, formatGraphEvidenceSection, mergeGraphIntoLedger } from "./lib/graph/merge-evidence.ts";
 import { serveGraphStore } from "./lib/graph/store.ts";
+import type { AssetRow, FindingRow } from "./lib/graph/types.ts";
 import { readScopeEnv, stateToScope } from "./lib/scope-io.ts";
 import { createMachineKeepGetter, type MachineKeepGetter, machineEnvForGui } from "./lib/server-machine.ts";
 import {
@@ -120,6 +122,19 @@ export default defineFacet((host, self) => {
 			): Promise<T> => {
 				await assertRunOwned(input.runId, c);
 				return hubCall<T>(methodName, input, c);
+			};
+			const loadMergedEvidence = async (
+				env: Parameters<typeof loadLedgerViewEnv>[0],
+				workspaceDir: string,
+				c: Ctx<PiRoamPrincipal>,
+			) => {
+				const base = await loadLedgerViewEnv(env, workspaceDir, c);
+				const gl = await hubCall<{ findings: FindingRow[]; assets: AssetRow[] }>(
+					"sessionGraphLedger",
+					{ session: ownedSession },
+					c,
+				);
+				return mergeGraphIntoLedger(base, gl);
 			};
 			const boardStatusOf = (status: string): "idle" | "running" | "completed" | "failed" | "cancelled" =>
 				status === "done"
@@ -420,18 +435,17 @@ export default defineFacet((host, self) => {
 
 				refreshLedgerGui: async (args, ctx) => {
 					const current = snapshot();
-					if (!current.workspaceDir) throw new Error("请先进入工作区后再刷新台账");
+					if (!current.workspaceDir) throw new Error("请先进入工作区后再刷新证据");
 					const { env } = await envFor(args.machine || current.machineId || "local", ctx);
-					const ledger = await loadLedgerViewEnv(env, current.workspaceDir, ctx);
-					const verified = ledger.findings.filter((f) => f.status === "verified").length;
-					const candidates = ledger.findings.filter((f) => f.status === "candidate").length;
+					const ledger = await loadMergedEvidence(env, current.workspaceDir, ctx);
+					const { verified, candidates } = countEvidenceStats(ledger);
 					await changeGui(
 						(draft) => ({
 							...draft,
 							ledger: cloneLedger(ledger),
 							notice: {
 								kind: "ok",
-								text: `台账已刷新：资产 ${ledger.assets.length}，已实证 ${verified}，候选 ${candidates}，缺口 ${ledger.coverageGapCount}`,
+								text: `证据已刷新：资产 ${ledger.assets.length}，已实证 ${verified}，候选 ${candidates}（手工台账与蜂群双图合并）`,
 								at: nowIso(),
 							},
 						}),
@@ -444,8 +458,19 @@ export default defineFacet((host, self) => {
 					const current = snapshot();
 					if (!current.workspaceDir) throw new Error("请先进入工作区后再操作漏洞记录");
 					const { env } = await envFor(args.machine || current.machineId || "local", ctx);
-					const result = await applyFindingActionEnv(env, current.workspaceDir, args.findingId, args.action, ctx);
-					const ledger = await loadLedgerViewEnv(env, current.workspaceDir, ctx);
+					const gl = await hubCall<{ findings: FindingRow[]; assets: AssetRow[] }>(
+						"sessionGraphLedger",
+						{ session: ownedSession },
+						ctx,
+					);
+					const result = gl.findings.some((f) => f.id === args.findingId)
+						? await hubCall<{ ok: boolean; text: string }>(
+								"setGraphFindingStatus",
+								{ findingId: args.findingId, action: args.action },
+								ctx,
+							)
+						: await applyFindingActionEnv(env, current.workspaceDir, args.findingId, args.action, ctx);
+					const ledger = await loadMergedEvidence(env, current.workspaceDir, ctx);
 					await changeGui(
 						(draft) => ({
 							...draft,
@@ -474,12 +499,23 @@ export default defineFacet((host, self) => {
 						},
 						ctx,
 					);
+					const baseLedger = await loadLedgerViewEnv(env, current.workspaceDir, ctx);
+					const gl = await hubCall<{ findings: FindingRow[]; assets: AssetRow[] }>(
+						"sessionGraphLedger",
+						{ session: ownedSession },
+						ctx,
+					);
+					const mergedLedger = mergeGraphIntoLedger(baseLedger, gl);
+					const oldText = (await readTextEnv(env, report.path, ctx)) ?? "";
+					await writeTextEnv(env, report.path, oldText + formatGraphEvidenceSection(mergedLedger), ctx);
+					const mergedStats = countEvidenceStats(mergedLedger);
 					await changeGui(
 						(draft) => ({
 							...draft,
+							ledger: cloneLedger(mergedLedger),
 							notice: {
 								kind: "ok",
-								text: `报告已生成：${report.path}（已实证 ${report.stats.verified}，候选 ${report.stats.candidate}，覆盖缺口 ${report.stats.gaps}）`,
+								text: `报告已生成：${report.path}（合并证据共：已实证 ${mergedStats.verified}，候选 ${mergedStats.candidates}）`,
 								at: nowIso(),
 							},
 						}),

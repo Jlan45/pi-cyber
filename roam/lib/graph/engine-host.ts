@@ -54,6 +54,8 @@ export const CYBER_ENGINE_CONTROL_METHODS = [
 	"getTrace",
 	"exportMarkdown",
 	"getRun",
+	"sessionGraphLedger",
+	"setGraphFindingStatus",
 ] as const;
 
 const controlMembers: Record<string, ReturnType<typeof method>> = {};
@@ -238,6 +240,11 @@ export function serveCyberEngineSession(host: FacetHost<PiRoamPrincipal>): void 
 				nodeDetail: async (input, ctx) => reqBackend(ctx).nodeDetail(input as { runId: string; nodeId: string }),
 				getTrace: async (input, ctx) => reqBackend(ctx).getTrace(input as Parameters<GraphBackend["getTrace"]>[0]),
 				getRun: async (input, ctx) => reqBackend(ctx).getRun(input as { runId: string }),
+				sessionGraphLedger: async (input, ctx) => reqBackend(ctx).sessionGraphLedger(input as { session: string }),
+				setGraphFindingStatus: async (input, ctx) =>
+					reqBackend(ctx).setGraphFindingStatus(
+						input as { findingId: string; action: "false_positive" | "fixed" | "candidate" | "reverify" },
+					),
 				exportMarkdown: async (input, ctx) => {
 					const data = await reqBackend(ctx).exportRun(input as { runId: string });
 					const markdown = formatRunMarkdown(data);

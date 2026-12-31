@@ -2339,6 +2339,78 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 				).length;
 				return { allMet: openGoals === 0, openGoals };
 			}, ctx ?? BACKGROUND_CONTEXT),
+
+		sessionGraphLedger: async (input: { session: string }, ctx?: Ctx<PiRoamPrincipal>) =>
+			self.tx(async (tx) => {
+				const sessRows = await collect(
+					tx.rows(
+						runs,
+						query(GraphRunsTable).where((r) => eq(r.session, input.session)),
+					),
+				);
+				const runIds = sessRows.map((r) => toRun(r).id);
+				const findingsOut: FindingRow[] = [];
+				for (const rid of runIds) {
+					const rows = await collect(
+						tx.rows(
+							findings,
+							query(GraphFindingsTable).where((r) => eq(r.run, rid)),
+						),
+					);
+					for (const row of rows) findingsOut.push(toFinding(row));
+				}
+				findingsOut.sort((a, b) => b.updatedAt - a.updatedAt);
+				const assetIds = new Set<string>();
+				for (const rid of runIds) {
+					const raRows = await collect(
+						tx.rows(
+							runAssets,
+							query(GraphRunAssetsTable).where((r) => eq(r.run, rid)),
+						),
+					);
+					for (const ra of raRows) assetIds.add(String((ra as unknown as { asset: unknown }).asset));
+				}
+				const assetsOut: AssetRow[] = [];
+				for (const aid of assetIds) {
+					const ar = await tx.get(assets, { id: aid });
+					if (ar) assetsOut.push(toAsset(ar));
+				}
+				assetsOut.sort((a, b) => a.num - b.num);
+				return clone({ findings: findingsOut, assets: assetsOut });
+			}, ctx ?? BACKGROUND_CONTEXT),
+
+		setGraphFindingStatus: async (
+			input: { findingId: string; action: "false_positive" | "fixed" | "candidate" | "reverify" },
+			ctx?: Ctx<PiRoamPrincipal>,
+		) =>
+			self.tx(async (tx) => {
+				const row = await tx.get(findings, { id: input.findingId });
+				if (!row) return { ok: false, text: "未找到该双图发现记录" };
+				const mapStatus: Record<string, string> = {
+					false_positive: "false_positive",
+					fixed: "fixed",
+					candidate: "candidate",
+					reverify: "verified",
+				};
+				const nextStatus = mapStatus[input.action] ?? "verified";
+				const now = Date.now();
+				tx.update(findings, { id: input.findingId }, { status: nextStatus, updatedAt: now });
+				const nodeId = String((row as unknown as { node: unknown }).node ?? "");
+				if (nodeId) {
+					const nr = await tx.get(nodes, { id: nodeId });
+					if (nr) {
+						tx.update(
+							nodes,
+							{ id: nodeId },
+							{
+								state: input.action === "false_positive" ? "dismissed" : "confirmed",
+								updatedAt: now,
+							},
+						);
+					}
+				}
+				return { ok: true, text: "发现状态已更新到双图证据库" };
+			}, ctx ?? BACKGROUND_CONTEXT),
 	};
 
 	const typedImpl: StoreApi = storeImpl;

@@ -95,7 +95,7 @@ it("drives workspace engage, mode switch, scope save/check, MCP cards, swarm gra
 		// Ledger refresh and Markdown report rendering on the real workspace.
 		await click(page, '[data-cyber-tab="ledger"]');
 		await click(page, "[data-cyber-ledger-refresh]");
-		await page.screen.findByText(/台账已刷新/, undefined, { timeout: 15_000 });
+		await page.screen.findByText(/证据已刷新/, undefined, { timeout: 15_000 });
 		await click(page, "[data-cyber-ledger-report]");
 		await page.screen.findByText(/报告已生成：.*\.md/, undefined, { timeout: 20_000 });
 

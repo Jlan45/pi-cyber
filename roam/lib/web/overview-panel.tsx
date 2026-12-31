@@ -283,7 +283,7 @@ export function OverviewPanel({
 					className={`${styles.card} ${styles.clickableCard}`}
 					onClick={() => onNavigate("ledger")}
 				>
-					<span className={styles.fieldHint}>渗透台账摘要</span>
+					<span className={styles.fieldHint}>证据摘要</span>
 					<p className={styles.statValue} style={{ fontSize: 18 }}>
 						{verified} 已实证 · {candidate} 候选
 					</p>
@@ -336,7 +336,7 @@ export function OverviewPanel({
 						pending={action.pending}
 						onClick={() => void runEdit((edit, ctx) => edit.refreshLedgerGui({}, ctx))}
 					>
-						刷新台账
+						刷新证据
 					</Button>
 					<Button
 						density="compact"

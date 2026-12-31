@@ -9,6 +9,7 @@ import { type KindServer, kindServer } from "@earendil-works/pi-roam/v1/testing"
 import { NodeExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import { CyberSessionKind } from "../roam/contract.ts";
 import { recordFindingEnv } from "../roam/lib/ledger-env.ts";
+import { CyberGraphStore } from "../roam/lib/graph/contracts.ts";
 import { cyberPlugin } from "../roam/plugin.ts";
 import cyberServer from "../roam/server.ts";
 
@@ -222,7 +223,7 @@ it("e) ledger GUI methods refresh findings, run finding actions and render repor
 		const initialRow = ref.gui?.value.ledger.findings.find((f) => f.id === findingId);
 		assert.ok(initialRow);
 		assert.equal(initialRow.status, "verified");
-		assert.ok(ref.gui?.value.notice.text.includes("台账已刷新"));
+		assert.ok(ref.gui?.value.notice.text.includes("证据已刷新"));
 
 		// false_positive updates findings.json and gui.ledger
 		await ref.findingActionGui?.({ findingId, action: "false_positive", machine: "local" }, ctx);
@@ -387,5 +388,89 @@ it("h) viewer role can read gui state but has no GUI edit methods", async () => 
 		assert.equal(ref.saveScopeGui, undefined);
 		assert.equal(ref.enqueueOp, undefined);
 		assert.equal(ref.applyWorkerReport, undefined);
+	});
+});
+
+it("i) 证据 view and report merge dual-graph swarm findings together with file findings (no two separate ledgers)", async () => {
+	const { ann, thing } = await setupEditor("merged-evidence");
+	const wsDir = join(root, "merged-engagement");
+	const storeRef = await k.host.get(CyberGraphStore, {}, context);
+	const callStore = async (name: string, input: unknown) => {
+		const fn = (storeRef as unknown as Record<string, (a: { input: unknown }, c: typeof context) => Promise<unknown>>)[name]!;
+		return fn({ input }, context);
+	};
+
+	await k.holding(ann, k.pi, thing, async (ref, ctx) => {
+		await ref.engageGui?.({ mode: "pentest", machine: "local", workspaceDir: wsDir }, ctx);
+		const env = new NodeExecutionEnv({ cwd: wsDir });
+		writeFileSync(join(wsDir, "evidence", "manual.txt"), "manual evidence line");
+		await recordFindingEnv(
+			env,
+			wsDir,
+			{
+				title: "Manual Ledger Finding",
+				severity: "medium",
+				vuln_class: "xss",
+				target: "https://example.com",
+				description: "manual xss",
+				remediation: "escape",
+				evidence_path: "evidence/manual.txt",
+				evidence_quotes: ["manual evidence line"],
+				falsification: { reachability: "ok", preconditions: "none", downstreamControls: "none", scopeCheck: "ok", alternativeExplanations: "none" },
+			},
+			context,
+		);
+
+		// Graph run + graph finding belonging to this workspace session (String(k.pi)).
+		const runRes = (await callStore("createRun", {
+			id: crypto.randomUUID(),
+			session: String(k.pi),
+			thing: String(thing),
+			goal: "测试蜂群发现合并",
+			mode: "pentest",
+			scope: { engagement: "m", authorization: "explicit", in_scope: ["example.com"], out_of_scope: [], notes: "", noise_profile: "balanced" },
+			workspaceDir: wsDir,
+			maxWorkers: 1,
+			maxTurns: 5,
+			intentTimeoutSeconds: 60,
+			maxRetries: 0,
+			heartbeatSeconds: 600,
+			stopMode: "exhaust_frontier",
+			seedIntents: [{ summary: "订单接口测试" }],
+		})) as { runId: string };
+		const gf = (await callStore("addFinding", {
+			runId: runRes.runId,
+			name: "蜂群发现的越权漏洞",
+			severity: "high",
+			vulnclass: "idor",
+			summary: "越权读取他人订单手机号",
+			evidence: "GET /order/2 HTTP/1.1 -> 200 含 13800000000",
+			evidencePaths: ["evidence/idor.txt"],
+		})) as { id: string };
+
+		await ref.refreshLedgerGui?.({ machine: "local" }, ctx);
+		const rows = ref.gui?.value.ledger.findings ?? [];
+		const manualRow = rows.find((f) => f.title === "Manual Ledger Finding");
+		assert.ok(manualRow, "file finding shown in 证据");
+		const manualStatusBefore = manualRow.status;
+		assert.ok(rows.some((f) => f.title === "蜂群发现的越权漏洞" && f.status === "verified"), "graph finding also shown in 证据");
+		assert.ok(ref.gui?.value.notice.text.includes("证据已刷新"));
+
+		// Triage graph finding to false_positive via same GUI method updates graph and reflects in merged 证据 view
+		await ref.findingActionGui?.({ findingId: gf.id, action: "false_positive", machine: "local" }, ctx);
+		assert.equal(ref.gui?.value.ledger.findings.find((f) => f.id === gf.id)?.status, "false_positive");
+		assert.equal(ref.gui?.value.ledger.findings.find((f) => f.title === "Manual Ledger Finding")?.status, manualStatusBefore, "file finding status unaffected by graph triage");
+		// Restore graph finding to reverify for report check
+		await ref.findingActionGui?.({ findingId: gf.id, action: "reverify", machine: "local" }, ctx);
+		assert.equal(ref.gui?.value.ledger.findings.find((f) => f.id === gf.id)?.status, "verified");
+
+		// Report includes both sources in one file
+		await ref.renderReportGui?.({ machine: "local" }, ctx);
+		const noticeText = ref.gui?.value.notice.text ?? "";
+		const m = /报告已生成：([^（]+)（/.exec(noticeText);
+		assert.ok(m, `notice has report path: ${noticeText}`);
+		const reportText = (await import("node:fs")).readFileSync(m[1]!.trim(), "utf8");
+		assert.ok(reportText.includes("Manual Ledger Finding"), "report has manual finding");
+		assert.ok(reportText.includes("蜂群发现的越权漏洞") && reportText.includes("GET /order/2"), "report also includes graph finding and evidence");
 	});
 });

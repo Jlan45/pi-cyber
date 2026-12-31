@@ -452,7 +452,7 @@ export function CyberHomeAppView(_props: AppProps) {
 								<TerminalIcon />
 							</span>
 							<span className={styles.cardTitle}>渗透测试 Pentest</span>
-							<span className={styles.subtle}>Scope 护栏、证据台账、漏洞核验与双图蜂群遍历。</span>
+							<span className={styles.subtle}>Scope 护栏、证据、漏洞核验与双图蜂群遍历。</span>
 						</button>
 						<button
 							type="button"
@@ -540,7 +540,7 @@ export function CyberHomeAppView(_props: AppProps) {
 								data-cyber="home-task-bind-existing"
 							/>
 							<span className={styles.fieldHint}>
-								绑定已有工作区目录（不新建子目录，直接复用其中的 scope/台账）
+								绑定已有工作区目录（不新建子目录，直接复用其中的 scope/证据）
 							</span>
 						</label>
 					</div>
@@ -602,7 +602,7 @@ export function CyberHomeAppView(_props: AppProps) {
 							onChange={(e) => setAfterOpen(e.target.value as "cyber" | "session")}
 							data-cyber="home-task-after-open"
 						>
-							<option value="cyber">Cyber 控制台（全屏图控制台 / 台账 / 范围 / MCP）</option>
+							<option value="cyber">Cyber 控制台（全屏图控制台 / 证据 / 范围 / MCP）</option>
 							<option value="session">会话聊天页（Coding 会话 + Cyber 侧栏）</option>
 						</select>
 					</div>

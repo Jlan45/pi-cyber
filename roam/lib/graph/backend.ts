@@ -269,4 +269,9 @@ export interface ExtraStoreApi {
 		conversation: string;
 	}): Promise<{ role: "worker" | "planner" | null; runId: string; nodeId?: string }>;
 	runGoalMetState(input: { runId: string }): Promise<{ allMet: boolean; openGoals: number }>;
+	sessionGraphLedger(input: { session: string }): Promise<{ findings: FindingRow[]; assets: AssetRow[] }>;
+	setGraphFindingStatus(input: {
+		findingId: string;
+		action: "false_positive" | "fixed" | "candidate" | "reverify";
+	}): Promise<{ ok: boolean; text: string }>;
 }

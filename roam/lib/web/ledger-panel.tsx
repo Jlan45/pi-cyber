@@ -81,7 +81,7 @@ export function LedgerPanel({ held }: { readonly held: CyberHubHeld }) {
 							onClick={() => void runEdit((edit, ctx) => edit.refreshLedgerGui(machineArg, ctx))}
 							data-cyber-ledger-refresh
 						>
-							刷新台账
+							刷新证据
 						</Button>
 						<Button
 							density="compact"
@@ -120,7 +120,7 @@ export function LedgerPanel({ held }: { readonly held: CyberHubHeld }) {
 						placeholder="筛选标题、目标、ID、类型或资产值…"
 						value={query}
 						onChange={(e) => setQuery(e.target.value)}
-						aria-label="筛选台账"
+						aria-label="筛选证据"
 						data-cyber-ledger-search
 					/>
 				</div>
@@ -146,7 +146,7 @@ export function LedgerPanel({ held }: { readonly held: CyberHubHeld }) {
 
 			{subTab === "findings" ? (
 				findings.length === 0 ? (
-					<EmptyBox text={q ? "没有匹配的漏洞发现" : "暂无漏洞发现。进入渗透模式开展测试后点击“刷新台账”查看。"} />
+					<EmptyBox text={q ? "没有匹配的漏洞发现" : "暂无漏洞发现。进入渗透模式开展测试后点击“刷新证据”查看。"} />
 				) : (
 					<div className={styles.scrollList}>
 						{findings.map((f: LedgerFindingRow) => {
@@ -290,7 +290,7 @@ export function LedgerPanel({ held }: { readonly held: CyberHubHeld }) {
 			) : null}
 
 			{state.mode !== "pentest" ? (
-				<Banner>提示：当前不在渗透模式，仍可刷新和查看台账文件；生成报告需要已绑定的渗透工作区。</Banner>
+				<Banner>提示：当前不在渗透模式，仍可刷新和查看证据记录；生成报告需要已绑定的渗透工作区。</Banner>
 			) : null}
 		</div>
 	);
