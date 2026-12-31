@@ -1127,6 +1127,6 @@ test("16. 同一会话启动新 run 时归档旧 run 的子代理行，当前 ru
 	assert.deepEqual(exec.archiveRunCalls, [], "run 结束不归档自己的行，便于事后查看 worker 对话");
 	const second = await engine.startRun(makeRunInput({ session: "sess-archive", seedIntents: [{ summary: "第二轮", priority: 5 }] }));
 	await waitFor(async () => exec.archiveRunCalls.includes(first.runId), 2000, "新 run 归档旧 run 的行");
-	assert.ok(!exec.archiveRunCalls.includes(second.runId), "当前 run 的行不归档");
+	assert.ok(!exec.archiveRunCalls.some((id) => id === second.runId), "当前 run 的行不归档");
 	await waitFor(async () => (await backend.getRun({ runId: second.runId }))?.status === "done", 4000, "第二轮 done");
 });
