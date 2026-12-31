@@ -460,7 +460,7 @@ export default defineFacet((host, self) => {
 							ledger: cloneLedger(ledger),
 							notice: {
 								kind: "ok",
-								text: `证据已刷新：资产 ${ledger.assets.length}，已实证 ${verified}，候选 ${candidates}（手工台账与蜂群双图合并）`,
+								text: `证据已刷新：资产 ${ledger.assets.length}，已实证 ${verified}，候选 ${candidates}（手工证据与蜂群双图合并）`,
 								at: nowIso(),
 							},
 						}),

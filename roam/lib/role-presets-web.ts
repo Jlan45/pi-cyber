@@ -20,7 +20,7 @@ export const PENTEST_ROLE_OPTIONS: readonly RoleOption[] = [
 		label: "Web 测绘兵",
 		description: "HTTP 指纹、目录路由与 API 端点发现",
 		defaultPrompt:
-			"发现存活 Web 站点、目录与接口端点，严格控制请求速率与噪音档位，写入资产台账并发布高价值端点 lead。",
+			"发现存活 Web 站点、目录与接口端点，严格控制请求速率与噪音档位，写入证据资产库并发布高价值端点 lead。",
 	},
 	{
 		role: "surface-analyst",

@@ -361,7 +361,7 @@ export function formatExecutionPromptSection(
     lines.push(
       "【强制】当前 Runtime = 远程 SSH，不是本机。",
       `所有 bash、read、write、edit、ls、find、grep 工具与用户 \`!\` / \`!!\` 命令一律直接在远程主机 ${host}${port} 上执行${cwd}（来源: ${resolved.source}，环境名: ${resolved.env.name}）。`,
-      "工具路由: bash / read / write / edit / ls / find / grep 均以远程 CWD 为默认当前目录；pentest_* 台账、Scope 与报告工具自动同步到本机控制面工作区。",
+      "工具路由: bash / read / write / edit / ls / find / grep 均以远程 CWD 为默认当前目录；pentest_* 证据、Scope 与报告工具自动同步到本机控制面工作区。",
       "禁止在远程命令或文件工具中传入本机路径（如 /Users/...）；本机 localhost、本机进程与本机网络均不适用。",
       "渗透模式不注入本机 MCP；需要显式将远端产物拉回本机 evidence/ 时可调用 `pentest_fetch`。",
       "远程连接经 ssh2 复用，空闲约 5 分钟断开。",

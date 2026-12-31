@@ -116,10 +116,10 @@ export function countEvidenceStats(view: LedgerView): { verified: number; candid
 /** Markdown section appended to the generated report so both manual and swarm evidence appear in one file. */
 export function formatGraphEvidenceSection(view: LedgerView): string {
 	const lines: string[] = [];
-	lines.push("\n\n---\n\n## 附：双图蜂群全部证据与资产汇总（含手工台账未覆盖的蜂群记录）\n");
+	lines.push("\n\n---\n\n## 附：双图蜂群全部证据与资产汇总（含手工证据未覆盖的蜂群记录）\n");
 	const graphFindings = view.findings.filter((f) => f.proofIssuesText.startsWith("来源 run="));
 	if (graphFindings.length === 0) {
-		lines.push("\n本次双图蜂群无额外新增漏洞记录（上方报告已包含台账中的发现）。\n");
+		lines.push("\n本次双图蜂群无额外新增漏洞记录（上方报告已包含手工证据中的发现）。\n");
 	} else {
 		for (const f of graphFindings) {
 			const st = STATUS_LABEL[f.status] ?? f.status;

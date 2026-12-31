@@ -34,4 +34,9 @@ it("mergeScopeOverride picks up manual scope.json enforcement edits and ignores 
 	assert.deepEqual(merged.in_scope, ["in.example.com"]);
 	assert.equal(mergeScopeOverride(base, "not json").enforcement, "confirm");
 	assert.equal(mergeScopeOverride(base, null).enforcement, "confirm");
+	// A legacy scope.json without an enforcement field must NOT clobber memory state back to off
+	assert.equal(mergeScopeOverride(base, JSON.stringify({ in_scope: ["in.example.com"] })).enforcement, "confirm");
+	// allow_always in memory survives when the file doesn't mention it
+	const withAllow = { ...base, allow_always: ["github.com"] };
+	assert.deepEqual(mergeScopeOverride(withAllow, JSON.stringify({ in_scope: ["a.com"] })).allow_always, ["github.com"]);
 });

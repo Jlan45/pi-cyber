@@ -429,7 +429,7 @@ export function CyberHomeAppView(_props: AppProps) {
 								Cyber 任务中心
 							</h2>
 							<p className={styles.subtle} style={{ margin: 0 }}>
-								一键创建独立的会话与安全工作区：授权范围、台账、逆向 MCP 与多 Agent 双图蜂群都绑定到新会话。
+								一键创建独立的会话与安全工作区：授权范围、证据、逆向 MCP 与多 Agent 双图蜂群都绑定到新会话。
 							</p>
 						</div>
 					</div>

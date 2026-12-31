@@ -88,7 +88,7 @@ export function decideGraphBeforeTool(input: {
 		toolName.startsWith("pi__sessions__")
 	) {
 		return {
-			block: `Graph worker 禁止调用共享状态/会话配置工具 ${toolName}（scope、执行机/目录、目标清单、旧台账写入或会话设置不可由 worker 改动）；请使用 cyber_graph_* 写回资产/事实/漏洞与结局。`,
+			block: `Graph worker 禁止调用共享状态/会话配置工具 ${toolName}（scope、执行机/目录、目标清单、旧文件证据写入或会话设置不可由 worker 改动）；请使用 cyber_graph_* 写回资产/事实/漏洞与结局。`,
 		};
 	}
 	if (WORKER_FORBIDDEN_TOOL_SET.has(toolName)) {

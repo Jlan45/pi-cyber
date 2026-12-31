@@ -306,7 +306,7 @@ export function buildRoamWorkerPrompt(input: {
           input.scopeText?.trim() ||
             "所有探测目标必须严格落在工作区 scope.json 的 in_scope 内，且绝不触碰 out_of_scope；行动前先确认授权范围。",
           "严格遵守 scope.json 的 noise_profile 限速与并发约束（默认 balanced；quiet 模式下禁用高噪音扫描/爆破工具，遇 429/503 立即降速退避）。",
-          "所有发现须去重并写入结构化资产/覆盖/漏洞台账（资产、覆盖记录与带逐字引证+5轴证伪的漏洞记录），不能只留在对话里。",
+          "所有发现须去重并写入结构化资产/覆盖/漏洞证据库（资产、覆盖记录与带逐字引证+5轴证伪的漏洞记录），不能只留在对话里。",
         ]
       : [
           "【样本安全与只读红线】",

@@ -659,7 +659,7 @@ export function buildPentestWorkerToolBundle(input: {
       ? [
           `远程主工作区: ${previewRemote.cwd}`,
           `远程个人工区 (CWD): ${previewRemoteWorkerDir}`,
-          `执行环境: SSH 远程 (${sshEnv.target})，所有 bash/read/write/ls/find/grep 均在上述远程个人工区执行；pentest_* 台账自动写入本机控制面。`,
+          `执行环境: SSH 远程 (${sshEnv.target})，所有 bash/read/write/ls/find/grep 均在上述远程个人工区执行；pentest_* 证据自动写入本机控制面。`,
         ]
       : [
           `主工作区: ${workspaceDir}`,

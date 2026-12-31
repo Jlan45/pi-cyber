@@ -414,7 +414,7 @@ export function formatWorkspacePromptSection(
       `- 任务名称: ${ws.engagementName}`,
       `- 当前模式: ${modeLabel}`,
       "- 远程目录约定: evidence/ evidence/raw/ notes/ pentest/ reports/（均位于上述远程 CWD 内，bash/read/write/edit/ls/find/grep 的相对路径均以此为准）",
-      "- 本机控制面归档: scope.json 与 pentest/ 结构化台账由 pentest_* 工具自动维护（请勿在远程命令或文件工具中拼接本机路径）",
+      "- 本机控制面归档: scope.json 与 pentest/ 结构化证据由 pentest_* 工具自动维护（请勿在远程命令或文件工具中拼接本机路径）",
       "已登记目标:",
       targets,
     ].join("\n");
