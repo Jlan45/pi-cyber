@@ -6,7 +6,7 @@
 // Layout only in its module; every part is an Elanor component.
 
 import { Chip as ElanorChip, Stack, Text } from "@earendil-works/elanor-react";
-import type { Context, SessionId, WorkspaceId } from "@earendil-works/pi-roam/v1";
+import type { SessionId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import {
 	inEffectOf,
 	PolicyIcon,
@@ -114,6 +114,7 @@ function useLiveRun(held: CyberHeld | undefined, session: SessionId | undefined)
 
 	useEffect(() => {
 		if (!read) return;
+		void tick; // a change of `tick` re-runs the effect: the manual refresh.
 		let cancelled = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const poll = async () => {

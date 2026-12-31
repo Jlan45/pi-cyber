@@ -5,7 +5,6 @@ import {
 	command,
 	inEffectOf,
 	PolicyIcon,
-	type Read,
 	requestForm,
 	TerminalIcon,
 	type ThingViewProps,
