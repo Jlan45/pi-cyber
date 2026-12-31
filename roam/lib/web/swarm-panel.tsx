@@ -923,7 +923,10 @@ export function SwarmPanel(props: {
 						label="并发"
 						dataCyber="graph-live-workers-input"
 						value={liveWorkers}
-						onChange={setLiveWorkers}
+						onChange={(value) => {
+							setEditingWorkers(true);
+							setLiveWorkersText(value);
+						}}
 					/>
 					<Button
 						density="compact"
