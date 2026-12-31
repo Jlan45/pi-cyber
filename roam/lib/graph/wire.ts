@@ -13,7 +13,7 @@ export const graphWireMethods = {
 			goals: opt(arr(str({ max: 4000 }), { max: 20 })),
 			mode: opt(oneOf("pentest", "reverse")),
 			stopMode: opt(oneOf("goal_met", "exhaust_frontier")),
-			maxWorkers: opt(int({ min: 1, max: 16 })),
+			maxWorkers: opt(int({ min: 1 })),
 			maxTurns: opt(int({ min: 0, max: 500 })),
 			intentTimeoutSeconds: opt(int({ min: 15, max: 3600 })),
 			maxRetries: opt(int({ min: 0, max: 10 })),
@@ -27,7 +27,14 @@ export const graphWireMethods = {
 		}),
 		out,
 	),
-	graphRunControl: method(obj({ runId: str({ max: 200 }), action: oneOf("pause", "resume", "drain", "stop") }), out),
+	graphRunControl: method(
+		obj({
+			runId: str({ max: 200 }),
+			action: oneOf("pause", "resume", "drain", "stop", "setWorkers"),
+			maxWorkers: opt(int({ min: 1 })),
+		}),
+		out,
+	),
 	graphListRuns: method(obj({ session: opt(str({ max: 200 })), limit: opt(int({ min: 1, max: 100 })) }), out),
 	graphRunSnapshot: method(
 		obj({

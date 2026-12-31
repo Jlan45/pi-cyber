@@ -427,7 +427,7 @@ const CyberSessionKindV2 = CyberSessionKindV1.evolve((e) =>
 		.addMethod(
 			"setSwarmDefaultsGui",
 			obj({
-				maxConcurrency: int({ min: 1, max: 5 }),
+				maxConcurrency: int({ min: 1 }),
 				defaultModel: str({ max: 200 }),
 				thinkingLevel: str({ max: 20 }),
 			}),

@@ -446,13 +446,17 @@ export function SwarmPanel(props: {
 			goal: goal.trim(),
 			mode,
 			stopMode,
-			maxWorkers: clampInt(maxWorkers, 1, 16, 3),
+			maxWorkers: clampInt(maxWorkers, 1, Number.MAX_SAFE_INTEGER, 3),
 			maxTurns: clampInt(maxTurns, 0, 500, 40),
 			intentTimeoutSeconds: clampInt(intentTimeoutSeconds, 15, 3600, 180),
 			maxRetries: clampInt(maxRetries, 0, 10, 2),
 			heartbeatSeconds: clampInt(heartbeatSeconds, 10, 3600, 120),
 			...(seeds.length > 0 ? { seedIntents: seeds } : {}),
 		};
+		// Remember the person's choices as the session's swarm defaults (a later swarm_start without a count uses them).
+		void runEdit((edit, ctx) =>
+			edit.setSwarmDefaultsGui({ maxConcurrency: args.maxWorkers, defaultModel: "", thinkingLevel: "" }, ctx),
+		).catch(() => {});
 		const res = await runEdit((m, ctx) => m.graphStartRun(args, ctx));
 		const parsed = readCallResult(res);
 		if (!parsed.ok) {
@@ -473,6 +477,29 @@ export function SwarmPanel(props: {
 		await afterMutation(newRunId || selectedRunId, newRunId ? `已启动蜂群任务（${newRunId}）` : "已提交启动请求");
 	};
 
+	const workersRun = runs.find((r) => r.id === selectedRunId);
+	const [liveWorkers, setLiveWorkersText] = useState(String(workersRun?.maxWorkers ?? ""));
+	// The field follows the run's count until the person types another.
+	const runWorkers = workersRun?.maxWorkers;
+	const [editingWorkers, setEditingWorkers] = useState(false);
+	useEffect(() => {
+		if (!editingWorkers) setLiveWorkersText(String(runWorkers ?? ""));
+	}, [editingWorkers, runWorkers]);
+	const setLiveWorkers = async () => {
+		if (!selectedRunId) return;
+		const n = clampInt(liveWorkers, 1, Number.MAX_SAFE_INTEGER, currentRun?.maxWorkers ?? 3);
+		const res = await runEdit((m, ctx) =>
+			m.graphRunControl({ runId: selectedRunId, action: "setWorkers", maxWorkers: n }, ctx),
+		);
+		const parsed = readCallResult(res);
+		if (!parsed.ok) {
+			if (!parsed.busy) setLocalError(parsed.error);
+			return;
+		}
+		setLocalError("");
+		setEditingWorkers(false);
+		void refreshRuns();
+	};
 	const controlRun = async (act: RunControlAction) => {
 		if (!selectedRunId) return;
 		const res = await runEdit((m, ctx) => m.graphRunControl({ runId: selectedRunId, action: act }, ctx));
@@ -794,7 +821,7 @@ export function SwarmPanel(props: {
 						/>
 					</Field.Root>
 					<NumberField
-						label="并发 Worker 数（1-16）"
+						label="并发 Worker 数"
 						dataCyber="graph-workers-input"
 						value={maxWorkers}
 						onChange={setMaxWorkers}
@@ -891,6 +918,21 @@ export function SwarmPanel(props: {
 						onClick={() => void controlRun("stop")}
 					>
 						立即终止
+					</Button>
+					<NumberField
+						label="并发"
+						dataCyber="graph-live-workers-input"
+						value={liveWorkers}
+						onChange={setLiveWorkers}
+					/>
+					<Button
+						density="compact"
+						hierarchy="tertiary"
+						disabled={!canEdit || !selectedRunId || action.pending}
+						data-cyber="graph-set-workers-btn"
+						onClick={() => void setLiveWorkers()}
+					>
+						应用并发
 					</Button>
 					<Button
 						density="compact"

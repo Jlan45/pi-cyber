@@ -222,6 +222,11 @@ function FinalizeBody({
 					await m.saveScopeGui({ inScope: init.inScope }, ctx);
 				}
 				if (init.swarmGoal.trim()) {
+					// The form's worker count is kept as the session's swarm default for later starts.
+					await m.setSwarmDefaultsGui(
+						{ maxConcurrency: init.swarmWorkers, defaultModel: "", thinkingLevel: "" },
+						ctx,
+					);
 					await m.graphStartRun(
 						{
 							session: String(init.workspace),
@@ -561,7 +566,7 @@ function CyberHomeContent() {
 			engageArgs,
 			inScope: parseCommaList(inScopeText),
 			swarmGoal,
-			swarmWorkers: Math.max(1, Math.min(16, Number(swarmWorkers) || 3)),
+			swarmWorkers: Math.max(1, Math.floor(Number(swarmWorkers) || 3)),
 			afterOpen,
 		});
 	};
@@ -815,7 +820,6 @@ function CyberHomeContent() {
 								inputMode="numeric"
 								pattern="[0-9]*"
 								min={1}
-								max={16}
 								value={swarmWorkers}
 								onValueChange={setSwarmWorkers}
 								data-cyber="home-task-workers"

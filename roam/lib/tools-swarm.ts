@@ -5,7 +5,7 @@ import type { Context, Ctx, JsonValue, SessionId } from "@earendil-works/pi-roam
 import { chord } from "@earendil-works/pi-roam/v1/worker";
 import { type HeldThing, makeAsAgents, type SessionObjects } from "@earendil-works/pi-roam/v1/worker/harness";
 import { Type } from "typebox";
-import { CyberSessionKind, type CyberStateData } from "../contract.ts";
+import { type CyberGuiData, CyberSessionKind, type CyberStateData } from "../contract.ts";
 import { CyberEngineRpc } from "./graph/contracts.ts";
 import type { GraphMode } from "./graph/types.ts";
 import { stateToScope } from "./scope-io.ts";
@@ -15,6 +15,8 @@ import { cyberDirectTool } from "./tool-kit.ts";
 export interface SwarmCoordinatorEnv {
 	thingId?: string;
 	currentState?: () => CyberStateData | null;
+	/** The session's Cyber GUI state: its swarm settings hold the worker count the person last chose. */
+	currentGui?: () => CyberGuiData | null;
 	/** The session's objects: with `things` lets swarm_start create the session's Cyber thing when it has none. */
 	objects?: SessionObjects;
 	/** The Cyber things the session currently holds (nearest last); empty when the session never entered a Cyber mode. */
@@ -129,7 +131,7 @@ export function makeSwarmCoordinatorTools(sessionId: string, extra?: SwarmCoordi
 						description: "exhaust_frontier 遍历到路径清空（默认）/ goal_met 目标达成就停",
 					}),
 				),
-				max_workers: Type.Optional(Type.Number({ minimum: 1, maximum: 16 })),
+				max_workers: Type.Optional(Type.Number({ minimum: 1 })),
 				max_turns_per_intent: Type.Optional(Type.Number({ minimum: 0, maximum: 500 })),
 				intent_timeout_seconds: Type.Optional(Type.Number({ minimum: 15, maximum: 3600 })),
 				seed_intents: Type.Optional(Type.Array(Type.String({ description: "初始探索方向（每条一句话）" }))),
@@ -147,7 +149,12 @@ export function makeSwarmCoordinatorTools(sessionId: string, extra?: SwarmCoordi
 							goal: args.goal,
 							mode,
 							stopMode: args.stop_mode,
-							maxWorkers: args.max_workers === undefined ? undefined : Math.round(args.max_workers),
+							// The person's last chosen worker count (the Cyber 蜂群 panel or the task form) stands when the
+							// caller names none.
+							maxWorkers:
+								args.max_workers === undefined
+									? (extra?.currentGui?.()?.swarmSettings.maxConcurrency ?? undefined)
+									: Math.round(args.max_workers),
 							maxTurns:
 								args.max_turns_per_intent === undefined ? undefined : Math.round(args.max_turns_per_intent),
 							intentTimeoutSeconds:

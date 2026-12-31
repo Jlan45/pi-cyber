@@ -165,6 +165,7 @@ export default defineFacet((host) => {
 						things: things as CyberHeld[],
 						...(nearest ? { thingId: String(nearest.thing) } : {}),
 						currentState,
+						currentGui: () => (nearest ? (withTicks(nearest.ref, "read")?.gui.value ?? null) : null),
 					}),
 				);
 				tools.push(...makeGraphAgentTools(sessionId));

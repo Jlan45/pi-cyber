@@ -405,9 +405,25 @@ export class CyberGraphEngine {
 
 	async runControl(input: {
 		runId: string;
-		action: "pause" | "resume" | "drain" | "stop";
+		action: "pause" | "resume" | "drain" | "stop" | "setWorkers";
+		maxWorkers?: number;
 	}): Promise<{ status: string }> {
 		const { runId, action } = input;
+		if (action === "setWorkers") {
+			// Changes a run's worker slots while it runs (more slots start at once; fewer let their loops end as
+			// their intents settle); the run row keeps the new count.
+			const maxWorkers = Math.max(1, Math.floor(input.maxWorkers ?? 1));
+			const updated = await this.backend.updateRun({ runId, patch: { maxWorkers } });
+			const run = updated ?? (await this.backend.getRun({ runId }));
+			if (run && run.status === "running" && !this.disposed) await this.ensureLoops(runId);
+			await this.backend.appendActivity({
+				runId,
+				kind: "state",
+				worker: "engine",
+				summary: `并发 Worker 数调整为 ${maxWorkers}`,
+			});
+			return { status: run?.status ?? "unknown" };
+		}
 		if (action === "pause") {
 			const updated = await this.backend.updateRun({ runId, patch: { status: "paused", paused: true } });
 			const run = updated ?? (await this.backend.getRun({ runId }));

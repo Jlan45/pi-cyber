@@ -232,7 +232,7 @@ export function serveCyberEngineSession(host: FacetHost<PiRoamPrincipal>): void 
 					return (await engineOf()).startRun(createInput);
 				},
 				runControl: async (input) =>
-					(await engineOf()).runControl(input as { runId: string; action: "pause" | "resume" | "drain" | "stop" }),
+					(await engineOf()).runControl(input as Parameters<CyberGraphEngine["runControl"]>[0]),
 				controlIntent: async (input) =>
 					(await engineOf()).controlIntent(input as Parameters<CyberGraphEngine["controlIntent"]>[0]),
 				addManualIntent: async (input) =>
@@ -749,7 +749,16 @@ export function serveCyberGraphRemotesOnServer(host: FacetHost<PiRoamPrincipal>)
 				},
 				runControl: async (args, ctx) => {
 					await checkRunSession(ctx, args.runId);
-					return (await hubFor(ctx)).runControl({ input: { runId: args.runId, action: args.action } }, ctx);
+					return (await hubFor(ctx)).runControl(
+						{
+							input: {
+								runId: args.runId,
+								action: args.action,
+								...(args.maxWorkers !== undefined ? { maxWorkers: args.maxWorkers } : {}),
+							},
+						},
+						ctx,
+					);
 				},
 				addIntent: async (args, ctx) => {
 					await checkRunSession(ctx, args.runId);

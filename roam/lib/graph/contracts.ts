@@ -217,7 +217,14 @@ export const CyberEngineRpc = cyberPlugin.remote("engine-rpc", {
 	admission: obj({}),
 	methods: {
 		startRun: method(STORE_INPUT, okOut),
-		runControl: method(obj({ runId: str(), action: oneOf("pause", "resume", "drain", "stop") }), okOut),
+		runControl: method(
+			obj({
+				runId: str(),
+				action: oneOf("pause", "resume", "drain", "stop", "setWorkers"),
+				maxWorkers: opt(int({ min: 1 })),
+			}),
+			okOut,
+		),
 		addIntent: method(obj({ runId: str(), summary: str(), assetIds: opt(arr(str())), priority: opt(int()) }), okOut),
 		addHint: method(obj({ runId: str(), text: str() }), okOut),
 		intentControl: method(
