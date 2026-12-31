@@ -1081,6 +1081,7 @@ export class CyberGraphEngine {
 				const userPrompt = `${lead}${hardFloor}\n\n${overview.text}\n\n用 cyber_graph_add_intent 批量派新方向、cyber_graph_update_todos 更新共享计划、cyber_graph_prove_goal 在实证达成时标记目标。`;
 
 				let plannerTurnOk = false;
+				let plannerFailReason = "";
 				try {
 					const turn = await this.exec.runTurn({
 						session: run.session,
@@ -1090,6 +1091,7 @@ export class CyberGraphEngine {
 						timeoutMs: 120000,
 					});
 					plannerTurnOk = turn.status === "done";
+					plannerFailReason = plannerTurnOk ? "" : `${turn.reason}${turn.detail ? `: ${turn.detail}` : ""}`.trim();
 					await this.backend.appendActivity({
 						runId,
 						conversation: plannerConversation,
@@ -1102,6 +1104,7 @@ export class CyberGraphEngine {
 						isError: turn.status !== "done",
 					});
 				} catch (err) {
+					plannerFailReason = `executor_error: ${String(err)}`;
 					this.log(`planner turn error: ${String(err)}`);
 					try {
 						await this.backend.appendActivity({
@@ -1119,6 +1122,19 @@ export class CyberGraphEngine {
 				}
 
 				if (!plannerTurnOk) {
+					// A conversation with no model can never answer; retrying burns rounds and hides the real cause.
+					if (/^no_model\b/i.test(plannerFailReason)) {
+						await this.backend.updateRun({
+							runId,
+							patch: {
+								status: "failed",
+								completedAt: Date.now(),
+								note: "会话未选择模型（no_model）：Planner/Worker 无法调用模型，请先给会话/任务选择模型后再启动蜂群",
+							},
+						});
+						this.notifyRun(runId);
+						return;
+					}
 					consecutivePlannerFails += 1;
 					this.log(
 						`planner turn failed (${consecutivePlannerFails}/5) on run ${runId}; keeping hints and backoff retry`,
@@ -1129,7 +1145,7 @@ export class CyberGraphEngine {
 							patch: {
 								status: "failed",
 								completedAt: Date.now(),
-								note: "planner 连续多次模型/超时失败，已停止自动规划以避免误判收敛（可手动恢复）",
+								note: `planner 连续多次模型/超时失败（最近原因：${plannerFailReason.slice(0, 160) || "unknown"}），已停止自动规划以避免误判收敛（可手动恢复）`,
 							},
 						});
 						this.notifyRun(runId);

@@ -621,6 +621,32 @@ test("8. 模型错误重试：前两次失败第三次成功 done；永远失败
 	assert.equal(bad.outcome?.status, "blocked");
 });
 
+test("8b. planner no_model 立即判 failed（不再空转 5 轮），note 写明未选模型", async (t) => {
+	const backend = new MemoryGraphBackend();
+	const exec = new FakeSessionExecutor();
+	const engine = makeEngine(backend, exec, { retryBackoffMs: 5000 });
+	t.after(async () => {
+		for (const pending of [...exec.pendingTurns]) {
+			pending.resolve({ status: "unanswered", reason: "aborted", detail: "test dispose", text: "" });
+		}
+		await engine.dispose();
+	});
+	exec.handler = async (_args, ctx) => {
+		if (ctx.role === "planner") {
+			return { status: "unanswered", reason: "no_model", detail: "conversation has no model", text: "" };
+		}
+		return { status: "done", reason: "done", detail: "", text: "unexpected worker" };
+	};
+	const runInput = makeRunInput({ maxWorkers: 1 });
+	const runId = runInput.id;
+	await engine.startRun(runInput);
+	await waitFor(async () => (await backend.getRun({ runId }))?.status === "failed", 3000, "no_model 立即 failed");
+	const run = await backend.getRun({ runId });
+	assert.ok((run?.note ?? "").includes("no_model"), `note 含 no_model: ${run?.note}`);
+	assert.ok((run?.note ?? "").includes("未选择模型"), `note 写明未选择模型: ${run?.note}`);
+	assert.equal(exec.plannerTurns().length, 1, "no_model 不应重试 5 轮");
+});
+
 test("9. 忘调 submitOutcome 引擎兜底写 outcome；主动 submitOutcomeNote 保留 ruled_out", async (t) => {
 	const backend = new MemoryGraphBackend();
 	const exec = new FakeSessionExecutor();

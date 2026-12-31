@@ -11,7 +11,7 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
-import type { Location } from "@earendil-works/pi-roam/v1/harness";
+import type { Location, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	type AppProps,
@@ -28,7 +28,8 @@ import {
 	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
 import type { HomeTileProps, PixelGlyph } from "@earendil-works/pi-roam/v1/web/home";
-import { LocationPicker } from "@earendil-works/pi-roam/v1/web/sessions";
+import { firstOffered, ModelPicker, useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
+import { LocationPicker, useNearestDefaults } from "@earendil-works/pi-roam/v1/web/sessions";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CyberApp, type CyberMode, CyberSessionKind, CyberView, type GuiEngageInput } from "../../contract.ts";
 import { messages } from "../../messages.ts";
@@ -252,6 +253,7 @@ export function CyberHomeAppView(_props: AppProps) {
 	const [targetPath, setTargetPath] = useState("");
 	const [swarmGoal, setSwarmGoal] = useState("");
 	const [swarmWorkers, setSwarmWorkers] = useState("3");
+	const [modelChoice, setModelChoice] = useState<ModelChoice | null | undefined>(undefined);
 	const [afterOpen, setAfterOpen] = useState<"cyber" | "session">("cyber");
 	const [localError, setLocalError] = useState<string | null>(null);
 	const [pending, setPending] = useState<PendingTaskInit | null>(null);
@@ -260,6 +262,13 @@ export function CyberHomeAppView(_props: AppProps) {
 	const tasksInFlightRef = useRef(false);
 
 	const Picker = useComponent(LocationPicker);
+	const ModelPickerView = useComponent(ModelPicker);
+	const nearestDefaults = useNearestDefaults(PI_WORKSPACE);
+	const defaultModel = nearestDefaults.kind === "ready" ? nearestDefaults.defaults?.model : undefined;
+	const offeredModels = useSessionModels(PI_WORKSPACE, "new");
+	const modelRows = offeredModels.kind === "ready" ? offeredModels.rows : undefined;
+	// Untouched, use the same model a new Coding session would (nearest Session defaults, else the first offered).
+	const chosenModel = modelChoice === undefined ? (defaultModel ?? firstOffered(modelRows)) : modelChoice;
 	const makeIn = useMakeIn();
 	const createAction = useAction();
 	const { run: runTasksAction } = useAction();
@@ -330,6 +339,12 @@ export function CyberHomeAppView(_props: AppProps) {
 			setLocalError("绑定已有目录模式需要填写要绑定的现有目录路径。");
 			return;
 		}
+		if (swarmGoal.trim() && !chosenModel) {
+			setLocalError(
+				"请先在上方选择任务模型（当前没有可用模型）：没有模型的会话无法运行模型对话，蜂群 Planner/Worker 会启动失败。",
+			);
+			return;
+		}
 		const engageArgs: GuiEngageInput = {
 			mode,
 			machine: machineId,
@@ -347,7 +362,7 @@ export function CyberHomeAppView(_props: AppProps) {
 					kind: SessionWorkspace.name,
 					name: chosenName,
 					input: {
-						model: null,
+						model: chosenModel ?? null,
 						...(cleanFolder && !bindExisting
 							? { location: { kind: "folder", location: { machine: machineId, folder: cleanFolder } } }
 							: {}),
@@ -484,6 +499,37 @@ export function CyberHomeAppView(_props: AppProps) {
 							data-cyber="home-task-name"
 						/>
 					</label>
+
+					<div className={styles.label}>
+						<span>任务模型（主会话与蜂群 Planner / Worker 共用）</span>
+						{ModelPickerView ? (
+							<SafeBoundary
+								fallback={
+									<span className={styles.fieldHint}>
+										模型选择器暂不可用；当前默认模型：
+										{chosenModel
+											? `${chosenModel.model}（${chosenModel.thinking}）`
+											: "未选择（无模型的会话无法运行模型对话）"}
+									</span>
+								}
+							>
+								<ModelPickerView
+									models={modelRows}
+									value={chosenModel ?? null}
+									onChange={(choice: ModelChoice) => setModelChoice(choice)}
+									variant="field"
+									addProvidersAt={PI_WORKSPACE}
+								/>
+							</SafeBoundary>
+						) : (
+							<span className={styles.fieldHint}>
+								当前默认模型：
+								{chosenModel
+									? `${chosenModel.model}（${chosenModel.thinking}）`
+									: "未选择（无模型的会话无法运行模型对话）"}
+							</span>
+						)}
+					</div>
 
 					<div className={styles.label}>
 						<span>执行机器与工作区目录</span>

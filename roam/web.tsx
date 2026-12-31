@@ -131,9 +131,11 @@ export default defineFacet((_host, self) => {
 type FullThingProps = ThingViewProps<typeof CyberSessionKind, readonly ["cyber", "gui"]>;
 
 function CyberThingView({ held, workspace }: FullThingProps) {
+	// The CyberSessionKind thing lives in its session workspace, so `workspace` is that session's id:
+	// pass it down so the full-page console treats it as the session (e.g. the session execution location picker).
 	return (
 		<SafeBoundary>
-			<CyberHubView held={held} workspace={workspace} />
+			<CyberHubView held={held} workspace={workspace} session={workspace as unknown as SessionId} />
 		</SafeBoundary>
 	);
 }
