@@ -66,7 +66,9 @@ export const CyberEngineControl = cyberPlugin.local("engine-control", {
 	members: controlMembers,
 });
 
+import { CyberSessionKind, type CyberStateData } from "../../contract.ts";
 import { cyberPlugin } from "../../plugin.ts";
+import { stateToScope } from "../scope-io.ts";
 
 type EngineRefType = ReturnType<typeof workerExecRefShape>;
 function workerExecRefShape() {
@@ -654,6 +656,27 @@ export function serveCyberGraphRemotesOnServer(host: FacetHost<PiRoamPrincipal>)
 					const raw = (args.input ?? {}) as Record<string, unknown>;
 					const goal = String(raw.goal ?? "").trim();
 					if (!goal) throw forbidden("cyber engine rpc: goal 不能为空");
+					let freshScope: CyberScope | undefined;
+					let freshWorkspaceDir: string | undefined;
+					if (raw.thing !== undefined && String(raw.thing)) {
+						try {
+							const tref = await ctx.get(
+								CyberSessionKind.contract,
+								{
+									workspace: session,
+									thing: String(raw.thing) as never,
+								},
+								{ readyTimeout: 3000 },
+							);
+							const live = (tref as unknown as { cyber?: { value?: CyberStateData } }).cyber?.value;
+							if (live) {
+								freshScope = stateToScope(live);
+								freshWorkspaceDir = live.workspaceDir;
+							}
+						} catch {
+							// Fall back to caller-provided scope if committed state cannot be read.
+						}
+					}
 					const seedIntents = Array.isArray(raw.seedIntents)
 						? (raw.seedIntents as Array<Record<string, unknown>>).map((s) => ({
 								summary: String(s.summary ?? ""),
@@ -665,8 +688,8 @@ export function serveCyberGraphRemotesOnServer(host: FacetHost<PiRoamPrincipal>)
 						goal,
 						mode: raw.mode === "reverse" ? "reverse" : "pentest",
 						...(raw.thing !== undefined ? { thing: String(raw.thing) } : {}),
-						scope: (raw.scope as CyberScope) ?? defaultScope(),
-						workspaceDir: String(raw.workspaceDir ?? ""),
+						scope: freshScope ?? (raw.scope as CyberScope) ?? defaultScope(),
+						workspaceDir: freshWorkspaceDir !== undefined ? freshWorkspaceDir : String(raw.workspaceDir ?? ""),
 						maxWorkers: Math.round(Number(raw.maxWorkers ?? 3)) || 3,
 						maxTurns: Math.round(Number(raw.maxTurns ?? 40)),
 						intentTimeoutSeconds: Math.round(Number(raw.intentTimeoutSeconds ?? 180)) || 180,
