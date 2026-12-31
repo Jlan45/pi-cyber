@@ -912,7 +912,11 @@ export default defineFacet((host, self) => {
 					await assertRunOwned(args.runId, ctx);
 					const res = await hubCall<{ status: string }>(
 						"runControl",
-						{ runId: args.runId, action: args.action },
+						{
+							runId: args.runId,
+							action: args.action,
+							...(args.maxWorkers !== undefined ? { maxWorkers: args.maxWorkers } : {}),
+						},
 						ctx,
 					);
 					const status = boardStatusOf(

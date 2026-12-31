@@ -412,7 +412,8 @@ export class CyberGraphEngine {
 		if (action === "setWorkers") {
 			// Changes a run's worker slots while it runs (more slots start at once; fewer let their loops end as
 			// their intents settle); the run row keeps the new count.
-			const maxWorkers = Math.max(1, Math.floor(input.maxWorkers ?? 1));
+			if (input.maxWorkers === undefined) throw new Error("setWorkers needs maxWorkers");
+			const maxWorkers = Math.max(1, Math.floor(input.maxWorkers));
 			const updated = await this.backend.updateRun({ runId, patch: { maxWorkers } });
 			const run = updated ?? (await this.backend.getRun({ runId }));
 			if (run && run.status === "running" && !this.disposed) await this.ensureLoops(runId);

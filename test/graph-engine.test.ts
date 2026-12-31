@@ -1130,3 +1130,21 @@ test("16. 同一会话启动新 run 时归档旧 run 的子代理行，当前 ru
 	assert.ok(!exec.archiveRunCalls.some((id) => id === second.runId), "当前 run 的行不归档");
 	await waitFor(async () => (await backend.getRun({ runId: second.runId }))?.status === "done", 4000, "第二轮 done");
 });
+
+test("17. setWorkers 运行中调整并发：run 记录新数量并补齐 worker 循环；缺少数量时拒绝", async (t) => {
+	const backend = new MemoryGraphBackend();
+	const exec = new FakeSessionExecutor();
+	const engine = new CyberGraphEngine({ backend, exec, debounceMs: 10, reconcileMs: 25, retryBackoffMs: 10 });
+	t.after(async () => {
+		for (const pending of [...exec.pendingTurns]) {
+			pending.resolve({ status: "unanswered", reason: "aborted", detail: "test dispose", text: "" });
+		}
+		await engine.dispose();
+	});
+	const started = await engine.startRun(makeRunInput({ maxWorkers: 1, seedIntents: [{ summary: "a" }, { summary: "b" }, { summary: "c" }] }));
+	await engine.runControl({ runId: started.runId, action: "setWorkers", maxWorkers: 40 });
+	const run = await backend.getRun({ runId: started.runId });
+	assert.equal(run?.maxWorkers, 40, "没有 16 的上限，数量原样记录");
+	await assert.rejects(() => engine.runControl({ runId: started.runId, action: "setWorkers" }), /maxWorkers/);
+	await waitFor(async () => (await backend.getRun({ runId: started.runId }))?.status === "done", 6000, "三个意图跑完");
+});
