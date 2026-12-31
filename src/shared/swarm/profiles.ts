@@ -35,10 +35,8 @@ import {
   type ResolvedExecution,
 } from "../execution.ts";
 import {
-  detectNoisyCommandInQuietMode,
   formatDataEnvelopePromptRule,
   formatNoiseProfilePromptSection,
-  parseSimpleCommandArgv,
   spillLargeToolOutput,
   wrapUntrustedDataEnvelope,
 } from "../pentest-guard.ts";
@@ -50,145 +48,30 @@ import {
 } from "../pentest-ledger.ts";
 import {
   checkScope,
-  extractHostsFromCommand,
   formatScopePromptSection,
-  isAllowedAlways,
   type CyberScope,
 } from "../scope.ts";
 import { quoteShellPath, readManifest, sanitizeWorkspaceName } from "../workspace.ts";
 import { buildReverseMcpProxyTools } from "./mcp-proxy.ts";
 import type { AsyncSemaphore } from "./semaphore.ts";
-import type {
-  PentestWorkerRole,
-  ReverseWorkerRole,
-  SwarmMode,
-  SwarmParentContext,
-  SwarmTaskSpec,
-  SwarmWorkerRole,
-} from "./types.ts";
+import type { SwarmParentContext, SwarmTaskSpec } from "./types.ts";
+import {
+  evaluatePentestWorkerBashGuard,
+  evaluateReverseWorkerBashGuard,
+  getRoleMeta,
+} from "./role-core.ts";
 
-export interface RoleProfileMeta {
-  role: SwarmWorkerRole;
-  mode: SwarmMode;
-  label: string;
-  description: string;
-  defaultTopics: readonly string[];
-  defaultMaxTurns: number;
-  instructions: string;
-}
-
-export const PENTEST_ROLE_PROFILES: Record<PentestWorkerRole, RoleProfileMeta> = {
-  "recon-network": {
-    role: "recon-network",
-    mode: "pentest",
-    label: "网络侦察兵",
-    description: "负责端口扫描、服务识别、ASN/CIDR 测绘与资产去重入账",
-    defaultTopics: ["network", "infra", "directive"],
-    defaultMaxTurns: 12,
-    instructions:
-      "聚焦端口、协议栈与基础设施指纹；先用 `board_claim` 锁住子网/主机再扫，发现写入 `pentest_record_assets` 并发布 `fact`（topic=`network`, key=`port:<host>:<port>`）和给 web/vuln 的 `lead`。",
-  },
-  "recon-web": {
-    role: "recon-web",
-    mode: "pentest",
-    label: "Web 测绘兵",
-    description: "负责 HTTP 指纹、虚拟主机、目录路由与接口端点发现",
-    defaultTopics: ["web", "network", "directive"],
-    defaultMaxTurns: 14,
-    instructions:
-      "聚焦 HTTP 响应头、WAF 指纹、隐藏路由与 API 端点；严格遵守限速与噪音档位；将存活站点写入 `pentest_record_assets` 并通过 `board_post` 发布高价值接口 `lead`。",
-  },
-  "surface-analyst": {
-    role: "surface-analyst",
-    mode: "pentest",
-    label: "攻击面分析员",
-    description: "负责梳理参数、认证鉴权边界、上传点、SSRF/SQLi/IDOR 高风险点",
-    defaultTopics: ["web", "surface", "vuln", "directive"],
-    defaultMaxTurns: 14,
-    instructions:
-      "基于已有证据或轻量化 HTTP 请求枚举输入参数、会话逻辑与权限模型，按攻击面生成精准验证假设（`lead` targetRole=`vuln-verifier`）并记录 `pentest_record_coverage`。",
-  },
-  "vuln-verifier": {
-    role: "vuln-verifier",
-    mode: "pentest",
-    label: "漏洞验证员",
-    description: "执行最小化 PoC 复现、5 轴证伪核验与结构化漏洞登记",
-    defaultTopics: ["vuln", "surface", "web", "directive"],
-    defaultMaxTurns: 14,
-    instructions:
-      "仅对已有高价值线索做最小无害验证；先 `board_claim` 再验证；将完整请求/响应证据保存后调用 `pentest_record_finding`（附逐字 quote 与 5 轴证伪）及 `pentest_record_coverage`。",
-  },
-  "evidence-auditor": {
-    role: "evidence-auditor",
-    mode: "pentest",
-    label: "复核审计员",
-    description: "交叉复核候选漏洞、核对证据真实性与补充覆盖度缺口",
-    defaultTopics: ["*"],
-    defaultMaxTurns: 10,
-    instructions:
-      "针对黑板上的 `candidate` 或冲突事实独立复核证据文件与响应原文，发现误报及时用 `board_post` 标出冲突并更新 `pentest_record_finding`。",
-  },
-};
-
-export const REVERSE_ROLE_PROFILES: Record<ReverseWorkerRole, RoleProfileMeta> = {
-  "triage-scout": {
-    role: "triage-scout",
-    mode: "reverse",
-    label: "分诊侦察员",
-    description: "负责样本格式、架构、加壳检测、导入导出表与可疑字符串初筛",
-    defaultTopics: ["triage", "directive"],
-    defaultMaxTurns: 10,
-    instructions:
-      "完成文件头/节区/导入表/字符串与打包特征分诊；通过 `board_post` 发布 fact（key 如 `bin:arch`, `bin:packer`, `strings:ioc`）并为协议/加密子系统发出 `lead`。",
-  },
-  "layer-analyst": {
-    role: "layer-analyst",
-    mode: "reverse",
-    label: "跨层分析员",
-    description: "负责 APK Java/Smali ↔ native .so 或 IPA Mach-O 分层边界映射",
-    defaultTopics: ["triage", "layer", "subsystem", "directive"],
-    defaultMaxTurns: 14,
-    instructions:
-      "追踪 JNI 注册、Flutter/Unity 边界、资源与配置加载点；通过只读 MCP 代理与静态搜索串联跨层调用链，发现符号重命名建议通过 `board_post` kind=`proposal` 提交。",
-  },
-  "subsystem-analyst": {
-    role: "subsystem-analyst",
-    mode: "reverse",
-    label: "子系统剖析员",
-    description: "深度逆向指定模块（加解密、授权校验、网络协议、核心状态机）",
-    defaultTopics: ["*"],
-    defaultMaxTurns: 16,
-    instructions:
-      "聚焦分配的 `focusArea`（函数地址/类/子系统），通过 `board_claim` 认领目标后用只读 MCP 代理反编译分析；禁止直接改 IDB/Ghidra，函数重命名/注释一律以 `board_post` kind=`proposal` 提交。",
-  },
-  "algo-verifier": {
-    role: "algo-verifier",
-    mode: "reverse",
-    label: "算法还原验证员",
-    description: "在 reverse/scripts/ 下编写离线 Python/Node 还原脚本验证加解密/签名算法",
-    defaultTopics: ["crypto", "subsystem", "directive"],
-    defaultMaxTurns: 12,
-    instructions:
-      "基于子系统分析结果编写离线验证脚本（仅写入 `reverse/scripts/`），严禁运行工作区 `targets/` 中的原始未知样本；把验证通过的密钥、常量和脚本路径发布到黑板。",
-  },
-};
-
-export function getRolesForMode(mode: SwarmMode): RoleProfileMeta[] {
-  return mode === "pentest"
-    ? Object.values(PENTEST_ROLE_PROFILES)
-    : Object.values(REVERSE_ROLE_PROFILES);
-}
-
-export function isValidRoleForMode(mode: SwarmMode, role: string): role is SwarmWorkerRole {
-  return mode === "pentest" ? role in PENTEST_ROLE_PROFILES : role in REVERSE_ROLE_PROFILES;
-}
-
-export function getRoleMeta(mode: SwarmMode, role: SwarmWorkerRole): RoleProfileMeta {
-  if (mode === "pentest") {
-    return PENTEST_ROLE_PROFILES[role as PentestWorkerRole];
-  }
-  return REVERSE_ROLE_PROFILES[role as ReverseWorkerRole];
-}
+export {
+  PENTEST_ROLE_PROFILES,
+  REVERSE_ROLE_PROFILES,
+  buildRoamWorkerPrompt,
+  evaluatePentestWorkerBashGuard,
+  evaluateReverseWorkerBashGuard,
+  getRoleMeta,
+  getRolesForMode,
+  isValidRoleForMode,
+  type RoleProfileMeta,
+} from "./role-core.ts";
 
 function isPathInsideDir(targetPath: string, allowedRoot: string): boolean {
   const absRoot = resolve(allowedRoot);
@@ -206,136 +89,6 @@ function expandLocalPath(rawPath: string, baseDir: string): string {
         ? join(homedir(), trimmed.slice(2))
         : trimmed;
   return isAbsolute(expanded) ? resolve(expanded) : resolve(baseDir, expanded);
-}
-
-/**
- * Hard worker-side bash guardrail for pentest mode: verifies workspace scope, optional worker
- * subScope, and quiet noise-profile command restrictions.
- */
-export function evaluatePentestWorkerBashGuard(input: {
-  command: string;
-  scope: CyberScope;
-  subScope?: readonly string[];
-}): { allowed: boolean; reason?: string } {
-  const hosts = extractHostsFromCommand(input.command);
-
-  for (const host of hosts) {
-    if (isAllowedAlways(input.scope, host)) continue;
-
-    const scopeRes = checkScope(input.scope, host);
-    if (!scopeRes.ok) {
-      return {
-        allowed: false,
-        reason: `Swarm 越界拦截: ${scopeRes.reason}`,
-      };
-    }
-
-    if (input.subScope && input.subScope.length > 0) {
-      const narrowedScope: CyberScope = {
-        ...input.scope,
-        in_scope: [...input.subScope],
-      };
-      const subRes = checkScope(narrowedScope, host);
-      if (!subRes.ok) {
-        return {
-          allowed: false,
-          reason: `Swarm subScope 拦截: 目标 "${host}" 不在本 worker 分配的 subScope (${input.subScope.join(", ")}) 内。`,
-        };
-      }
-    }
-  }
-
-  if (input.scope.noise_profile === "quiet") {
-    const noisy = detectNoisyCommandInQuietMode(input.command);
-    if (noisy.risky) {
-      return {
-        allowed: false,
-        reason: `Swarm quiet 模式拦截高噪音扫描 (${noisy.binary ?? "scanner"})；请改用低噪探测或联系 Coordinator 调整 noise_profile。`,
-      };
-    }
-  }
-
-  return { allowed: true };
-}
-
-const SAFE_STATIC_TARGET_BINS = new Set([
-  "file",
-  "strings",
-  "readelf",
-  "objdump",
-  "nm",
-  "otool",
-  "nm-classic",
-  "rabin2",
-  "rizin",
-  "sha256sum",
-  "shasum",
-  "md5sum",
-  "hexdump",
-  "xxd",
-  "ls",
-  "stat",
-  "wc",
-  "head",
-  "tail",
-  "grep",
-  "rg",
-  "unzip",
-  "javap",
-]);
-
-/**
- * Hard worker-side bash guardrail for reverse mode: blocks mutations to `targets/` and blocks
- * executing unknown target binaries or dynamic instrumentation inside parallel swarm workers.
- */
-export function evaluateReverseWorkerBashGuard(input: {
-  command: string;
-  workspaceDir: string;
-}): { allowed: boolean; reason?: string } {
-  const cmd = input.command.trim();
-  if (!cmd) return { allowed: true };
-
-  const dynamicPattern = /(?:^|[;&|]\s*)(?:frida|gdb|lldb|strace|ltrace|wine|qemu-[^\s]+)\b/i;
-  if (dynamicPattern.test(cmd)) {
-    return {
-      allowed: false,
-      reason: "Swarm reverse worker 禁止并行执行动态调试/插桩命令（请由 Coordinator 串行推进）。",
-    };
-  }
-
-  const destructiveTargetsPattern =
-    /(?:^|[;&|]\s*)(?:rm|mv|chmod|chown|dd|truncate|shred)\b[^\n;]*\btargets(?:\/|\b)|>\s*[^\s]*\btargets\//i;
-  if (destructiveTargetsPattern.test(cmd)) {
-    return {
-      allowed: false,
-      reason: "Swarm reverse worker 禁止修改或删除 `targets/` 下的原始样本。",
-    };
-  }
-
-  const directExecTargetsPattern =
-    /(?:^|[;&|\s'"])(?:\.\/)?targets\/[^\s'"]+|\btmp\/targets\//i;
-  const escapedWsTargets = input.workspaceDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const absExecPattern = new RegExp(`(?:^|[;&|\\s'"])${escapedWsTargets}\\/targets\\/[^\\s'"]+`, "i");
-
-  if (directExecTargetsPattern.test(cmd) || absExecPattern.test(cmd)) {
-    const argv = parseSimpleCommandArgv(cmd);
-    if (!argv) {
-      return {
-        allowed: false,
-        reason: "Swarm reverse worker 禁止在复合命令/重定向中引用 `targets/` 样本（仅允许单一只读静态检查命令）。",
-      };
-    }
-    const bin = argv[0]!.split(/[\\/]/).pop()?.toLowerCase() ?? "";
-    const rizinMutating = bin === "rizin" && argv.some((a) => a === "-w" || a === "-oo");
-    if (!SAFE_STATIC_TARGET_BINS.has(bin) || rizinMutating) {
-      return {
-        allowed: false,
-        reason: "Swarm reverse worker 禁止直接运行 `targets/` 中的样本文件（仅允许静态只读命令检查）。",
-      };
-    }
-  }
-
-  return { allowed: true };
 }
 
 export interface WorkerToolBundle {

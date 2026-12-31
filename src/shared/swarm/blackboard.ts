@@ -6,89 +6,50 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { writeTextAtomic } from "../fs-atomic.ts";
+import {
+  BlackboardIndex,
+  filterBlackboardEvents,
+  type BlackboardQueryFilter,
+  type BlackboardSpillDescriptor,
+} from "./blackboard-core.ts";
 import type {
   BlackboardClaim,
   BlackboardConflictRecord,
   BlackboardDirective,
   BlackboardEvent,
-  BlackboardEventType,
   BlackboardFact,
   BlackboardLead,
   BlackboardProposal,
   BlackboardSnapshot,
 } from "./types.ts";
 
-export const MAX_INLINE_PAYLOAD_BYTES = 2048;
-export const DEFAULT_CLAIM_TTL_MS = 180_000;
-export const MIN_CLAIM_TTL_MS = 10_000;
-export const MAX_CLAIM_TTL_MS = 600_000;
-
-export function sanitizeWorkerId(raw: string): string {
-  const cleaned = raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return (cleaned || "worker").slice(0, 40);
-}
-
-function canonicalJson(value: unknown): string {
-  if (value === undefined) return "";
-  if (value === null || typeof value !== "object") {
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
-  }
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(",")}}`;
-}
-
-function clampTtlMs(ttlMs?: number): number {
-  if (ttlMs === undefined || !Number.isFinite(ttlMs)) return DEFAULT_CLAIM_TTL_MS;
-  return Math.max(MIN_CLAIM_TTL_MS, Math.min(MAX_CLAIM_TTL_MS, Math.floor(ttlMs)));
-}
-
-export interface BlackboardQueryFilter {
-  types?: BlackboardEventType[];
-  topic?: string;
-  key?: string;
-  sinceSeq?: number;
-  limit?: number;
-}
-
-export function filterBlackboardEvents(
-  events: readonly BlackboardEvent[],
-  filter?: BlackboardQueryFilter,
-): BlackboardEvent[] {
-  const sinceSeq = filter?.sinceSeq ?? 0;
-  const topicFilter = filter?.topic?.trim().toLowerCase();
-  const keyFilter = filter?.key?.trim().toLowerCase();
-  const typesSet = filter?.types && filter.types.length > 0 ? new Set(filter.types) : null;
-  const limit = Math.max(1, Math.min(200, filter?.limit ?? 50));
-
-  const matched = events.filter((e) => {
-    if (e.seq <= sinceSeq) return false;
-    if (typesSet && !typesSet.has(e.type)) return false;
-    if (topicFilter && e.topic !== topicFilter) return false;
-    if (keyFilter) {
-      if (e.type === "fact" && e.key !== keyFilter) return false;
-      if ((e.type === "claim" || e.type === "release") && e.resourceKey !== keyFilter) return false;
-      if (e.type !== "fact" && e.type !== "claim" && e.type !== "release") return false;
-    }
-    return true;
-  });
-
-  return matched.length > limit ? matched.slice(-limit) : matched;
-}
+export {
+  BlackboardIndex,
+  DEFAULT_CLAIM_TTL_MS,
+  MAX_CLAIM_TTL_MS,
+  MAX_INLINE_PAYLOAD_BYTES,
+  MIN_CLAIM_TTL_MS,
+  canonicalJson,
+  clampTtlMs,
+  filterBlackboardEvents,
+  sanitizeWorkerId,
+} from "./blackboard-core.ts";
+export type {
+  BlackboardIndexOptions,
+  BlackboardOpResult,
+  BlackboardQueryFilter,
+  BlackboardSpillDescriptor,
+} from "./blackboard-core.ts";
 
 /**
- * In-memory indexed + append-only JSONL workspace Blackboard for Swarm workers and Coordinator.
+ * Filesystem-persisted BlackboardStore for classic Pi (node:fs).
+ * Thin persistence wrapper around pure in-memory `BlackboardIndex`; public method names,
+ * arguments, return types, and on-disk layout (events.jsonl, raw spill files, snapshot.json)
+ * are unchanged.
  */
 export class BlackboardStore {
   readonly workspaceDir: string;
@@ -97,15 +58,7 @@ export class BlackboardStore {
   readonly eventsPath: string;
   readonly snapshotPath: string;
 
-  private seq = 0;
-  private readonly events: BlackboardEvent[] = [];
-  private readonly factsByKey = new Map<string, BlackboardFact[]>();
-  private readonly conflicts = new Map<string, BlackboardConflictRecord>();
-  private readonly claims = new Map<string, BlackboardClaim>();
-  private readonly leads: BlackboardLead[] = [];
-  private readonly proposals: BlackboardProposal[] = [];
-  private readonly directives: BlackboardDirective[] = [];
-  private readonly cursorByWorker = new Map<string, number>();
+  readonly index: BlackboardIndex;
 
   constructor(workspaceDir: string, runId: string) {
     this.workspaceDir = workspaceDir;
@@ -117,61 +70,25 @@ export class BlackboardStore {
     if (!existsSync(this.eventsPath)) {
       writeFileSync(this.eventsPath, "", "utf8");
     }
+    this.index = new BlackboardIndex({ runId, workspaceDir });
   }
 
   get currentSeq(): number {
-    return this.seq;
+    return this.index.currentSeq;
   }
 
-  private nextSeq(): number {
-    this.seq += 1;
-    return this.seq;
-  }
-
-  private appendEvent(event: BlackboardEvent): void {
-    this.events.push(event);
-    appendFileSync(this.eventsPath, `${JSON.stringify(event)}\n`, "utf8");
-  }
-
-  private spillIfOversized(
-    author: string,
-    seq: number,
-    label: string,
-    data: unknown,
-  ): { value: unknown; spilledRef?: string } {
-    if (data === undefined) return { value: undefined };
-    const serialized = typeof data === "string" ? data : JSON.stringify(data, null, 2);
-    const bytes = Buffer.byteLength(serialized, "utf8");
-    if (bytes <= MAX_INLINE_PAYLOAD_BYTES) {
-      return { value: data };
+  /** Writes spill payloads first, then appends new events to events.jsonl. */
+  private persistEventsAndSpills(res: {
+    events: BlackboardEvent[];
+    spills: BlackboardSpillDescriptor[];
+  }): void {
+    for (const spill of res.spills) {
+      const absPath = join(this.workspaceDir, ...spill.relPath.split("/"));
+      mkdirSync(dirname(absPath), { recursive: true });
+      writeFileSync(absPath, spill.content, "utf8");
     }
-
-    const safeAuthor = sanitizeWorkerId(author);
-    const safeLabel = label.replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 24) || "payload";
-    const rawDir = join(this.runDir, "workers", safeAuthor, "raw");
-    mkdirSync(rawDir, { recursive: true });
-    const ext = typeof data === "string" ? "txt" : "json";
-    const fileName = `ev-${String(seq).padStart(4, "0")}-${safeLabel}.${ext}`;
-    const absPath = join(rawDir, fileName);
-    writeFileSync(absPath, serialized, "utf8");
-
-    const relPath = `.cyber/swarm/${this.runId}/workers/${safeAuthor}/raw/${fileName}`;
-    return {
-      value: {
-        _spilled: true,
-        path: relPath,
-        bytes,
-        preview: serialized.slice(0, 320),
-      },
-      spilledRef: relPath,
-    };
-  }
-
-  private pruneExpiredClaims(nowMs: number = Date.now()): void {
-    for (const [key, claim] of this.claims.entries()) {
-      if (nowMs >= Date.parse(claim.expiresAt)) {
-        this.claims.delete(key);
-      }
+    for (const event of res.events) {
+      appendFileSync(this.eventsPath, `${JSON.stringify(event)}\n`, "utf8");
     }
   }
 
@@ -191,99 +108,14 @@ export class BlackboardStore {
     deduplicated: boolean;
     conflict: boolean;
   } {
-    const key = input.key.trim().toLowerCase();
-    const summary = input.summary.trim();
-    const topic = input.topic.trim().toLowerCase() || "general";
-    if (!key) throw new Error("fact 必须提供非空 key");
-    if (!summary) throw new Error("fact 必须提供非空 summary");
-
-    const ts = (input.now ?? new Date()).toISOString();
-    const fingerprint = `${summary.toLowerCase()}|${canonicalJson(input.data)}`;
-    const existingList = this.factsByKey.get(key) ?? [];
-
-    for (const existing of existingList) {
-      const existingFp = `${existing.summary.trim().toLowerCase()}|${canonicalJson(existing.data)}`;
-      if (existingFp === fingerprint) {
-        existing.confirmations += 1;
-        if (!existing.confirmedBy.includes(input.author)) {
-          existing.confirmedBy.push(input.author);
-        }
-        const seq = this.nextSeq();
-        const event: BlackboardEvent = {
-          seq,
-          ts,
-          type: "fact",
-          author: input.author,
-          role: input.role,
-          topic,
-          key,
-          summary,
-          deduplicated: true,
-        };
-        this.appendEvent(event);
-        return { event, fact: existing, deduplicated: true, conflict: false };
-      }
-    }
-
-    const seq = this.nextSeq();
-    const spilled = this.spillIfOversized(input.author, seq, key, input.data);
-    const conflict = existingList.length > 0;
-    const conflictWithSeq = conflict ? existingList[0]!.seq : undefined;
-
-    if (conflict) {
-      for (const prev of existingList) {
-        prev.conflict = true;
-      }
-      const existingConflict = this.conflicts.get(key);
-      if (existingConflict) {
-        existingConflict.seqs.push(seq);
-        existingConflict.summaries.push(summary);
-      } else {
-        this.conflicts.set(key, {
-          key,
-          seqs: [...existingList.map((f) => f.seq), seq],
-          summaries: [...existingList.map((f) => f.summary), summary],
-        });
-      }
-    }
-
-    const fact: BlackboardFact = {
-      seq,
-      ts,
-      author: input.author,
-      role: input.role,
-      topic,
-      key,
-      summary,
-      ...(spilled.value !== undefined ? { data: spilled.value } : {}),
-      ...(input.confidence ? { confidence: input.confidence } : {}),
-      ...(input.evidenceRef || spilled.spilledRef
-        ? { evidenceRef: input.evidenceRef ?? spilled.spilledRef }
-        : {}),
-      confirmations: 1,
-      confirmedBy: [input.author],
-      conflict,
-      ...(conflictWithSeq !== undefined ? { conflictWithSeq } : {}),
+    const res = this.index.postFact(input);
+    this.persistEventsAndSpills(res);
+    return {
+      event: res.event,
+      fact: res.fact,
+      deduplicated: res.deduplicated,
+      conflict: res.conflict,
     };
-    existingList.push(fact);
-    this.factsByKey.set(key, existingList);
-
-    const event: BlackboardEvent = {
-      seq,
-      ts,
-      type: "fact",
-      author: input.author,
-      role: input.role,
-      topic,
-      key,
-      summary,
-      ...(spilled.value !== undefined ? { data: spilled.value } : {}),
-      ...(input.confidence ? { confidence: input.confidence } : {}),
-      ...(fact.evidenceRef ? { evidenceRef: fact.evidenceRef } : {}),
-      ...(conflict ? { conflict: true, conflictWithSeq } : {}),
-    };
-    this.appendEvent(event);
-    return { event, fact, deduplicated: false, conflict };
   }
 
   claim(input: {
@@ -300,59 +132,14 @@ export class BlackboardStore {
     owner: string;
     expiresAt: string;
   } {
-    const resourceKey = input.resourceKey.trim().toLowerCase();
-    if (!resourceKey) throw new Error("claim 必须提供 resourceKey");
-    const nowDate = input.now ?? new Date();
-    const nowMs = nowDate.getTime();
-    this.pruneExpiredClaims(nowMs);
-
-    const existing = this.claims.get(resourceKey);
-    if (existing && existing.owner !== input.author) {
-      return {
-        acquired: false,
-        renewed: false,
-        claim: existing,
-        owner: existing.owner,
-        expiresAt: existing.expiresAt,
-      };
-    }
-
-    const ttlMs = clampTtlMs(input.ttlMs);
-    const expiresAt = new Date(nowMs + ttlMs).toISOString();
-    const renewed = Boolean(existing && existing.owner === input.author);
-    const claim: BlackboardClaim = {
-      resourceKey,
-      owner: input.author,
-      role: input.role,
-      acquiredAt: existing?.acquiredAt ?? nowDate.toISOString(),
-      expiresAt,
-      ttlMs,
-      ...(input.note ? { note: input.note.trim() } : {}),
-    };
-    this.claims.set(resourceKey, claim);
-
-    const seq = this.nextSeq();
-    const event: BlackboardEvent = {
-      seq,
-      ts: nowDate.toISOString(),
-      type: "claim",
-      author: input.author,
-      role: input.role,
-      topic: "claims",
-      resourceKey,
-      ttlMs,
-      expiresAt,
-      ...(renewed ? { renewed: true } : {}),
-      ...(input.note ? { note: input.note.trim() } : {}),
-    };
-    this.appendEvent(event);
-
+    const res = this.index.claim(input);
+    this.persistEventsAndSpills(res);
     return {
-      acquired: true,
-      renewed,
-      claim,
-      owner: claim.owner,
-      expiresAt,
+      acquired: res.acquired,
+      renewed: res.renewed,
+      claim: res.claim,
+      owner: res.owner,
+      expiresAt: res.expiresAt,
     };
   }
 
@@ -363,53 +150,18 @@ export class BlackboardStore {
     outcome?: string;
     now?: Date;
   }): { released: boolean; reason?: string } {
-    const resourceKey = input.resourceKey.trim().toLowerCase();
-    const nowDate = input.now ?? new Date();
-    this.pruneExpiredClaims(nowDate.getTime());
-
-    const existing = this.claims.get(resourceKey);
-    if (!existing) {
-      return { released: false, reason: "claim_not_found_or_expired" };
-    }
-    if (existing.owner !== input.author && input.author !== "coordinator") {
-      return { released: false, reason: `owned_by_${existing.owner}` };
-    }
-
-    this.claims.delete(resourceKey);
-    const seq = this.nextSeq();
-    this.appendEvent({
-      seq,
-      ts: nowDate.toISOString(),
-      type: "release",
-      author: input.author,
-      role: input.role,
-      topic: "claims",
-      resourceKey,
-      ...(input.outcome ? { outcome: input.outcome.trim() } : {}),
-    });
-    return { released: true };
+    const res = this.index.release(input);
+    this.persistEventsAndSpills(res);
+    return {
+      released: res.released,
+      ...(res.reason !== undefined ? { reason: res.reason } : {}),
+    };
   }
 
   releaseAllForWorker(workerId: string, reason = "worker_exit", now: Date = new Date()): string[] {
-    const released: string[] = [];
-    for (const [key, claim] of this.claims.entries()) {
-      if (claim.owner === workerId) {
-        this.claims.delete(key);
-        released.push(key);
-        const seq = this.nextSeq();
-        this.appendEvent({
-          seq,
-          ts: now.toISOString(),
-          type: "release",
-          author: workerId,
-          role: claim.role,
-          topic: "claims",
-          resourceKey: key,
-          outcome: reason,
-        });
-      }
-    }
-    return released;
+    const res = this.index.releaseAllForWorker(workerId, reason, now);
+    this.persistEventsAndSpills(res);
+    return res.released;
   }
 
   postLead(input: {
@@ -423,44 +175,9 @@ export class BlackboardStore {
     evidenceRef?: string;
     now?: Date;
   }): { event: BlackboardEvent; lead: BlackboardLead } {
-    const summary = input.summary.trim();
-    const nextAction = input.nextAction.trim();
-    const topic = input.topic.trim().toLowerCase() || "leads";
-    if (!summary) throw new Error("lead 必须提供 summary");
-    if (!nextAction) throw new Error("lead 必须提供 nextAction");
-
-    const seq = this.nextSeq();
-    const ts = (input.now ?? new Date()).toISOString();
-    const priority = input.priority === "high" ? "high" : "normal";
-    const lead: BlackboardLead = {
-      seq,
-      ts,
-      author: input.author,
-      role: input.role,
-      topic,
-      ...(input.targetRole ? { targetRole: input.targetRole.trim() } : {}),
-      priority,
-      summary,
-      nextAction,
-      ...(input.evidenceRef ? { evidenceRef: input.evidenceRef.trim() } : {}),
-    };
-    this.leads.push(lead);
-
-    const event: BlackboardEvent = {
-      seq,
-      ts,
-      type: "lead",
-      author: input.author,
-      role: input.role,
-      topic,
-      ...(lead.targetRole ? { targetRole: lead.targetRole } : {}),
-      priority,
-      summary,
-      nextAction,
-      ...(lead.evidenceRef ? { evidenceRef: lead.evidenceRef } : {}),
-    };
-    this.appendEvent(event);
-    return { event, lead };
+    const res = this.index.postLead(input);
+    this.persistEventsAndSpills(res);
+    return { event: res.event, lead: res.lead };
   }
 
   postProposal(input: {
@@ -473,46 +190,9 @@ export class BlackboardStore {
     payload?: unknown;
     now?: Date;
   }): { event: BlackboardEvent; proposal: BlackboardProposal } {
-    const action = input.action.trim();
-    const target = input.target.trim();
-    const rationale = input.rationale.trim();
-    const topic = input.topic.trim().toLowerCase() || "proposals";
-    if (!action || !target || !rationale) {
-      throw new Error("proposal 必须提供 action、target 与 rationale");
-    }
-
-    const seq = this.nextSeq();
-    const ts = (input.now ?? new Date()).toISOString();
-    const spilled = this.spillIfOversized(input.author, seq, action, input.payload);
-
-    const proposal: BlackboardProposal = {
-      seq,
-      ts,
-      author: input.author,
-      role: input.role,
-      topic,
-      action,
-      target,
-      rationale,
-      ...(spilled.value !== undefined ? { payload: spilled.value } : {}),
-      status: "pending",
-    };
-    this.proposals.push(proposal);
-
-    const event: BlackboardEvent = {
-      seq,
-      ts,
-      type: "proposal",
-      author: input.author,
-      role: input.role,
-      topic,
-      action,
-      target,
-      rationale,
-      ...(spilled.value !== undefined ? { payload: spilled.value } : {}),
-    };
-    this.appendEvent(event);
-    return { event, proposal };
+    const res = this.index.postProposal(input);
+    this.persistEventsAndSpills(res);
+    return { event: res.event, proposal: res.proposal };
   }
 
   postDirective(input: {
@@ -523,147 +203,36 @@ export class BlackboardStore {
     message: string;
     now?: Date;
   }): { event: BlackboardEvent; directive: BlackboardDirective } {
-    const message = input.message.trim();
-    if (!message) throw new Error("directive 必须提供非空 message");
-
-    const seq = this.nextSeq();
-    const ts = (input.now ?? new Date()).toISOString();
-    const author = input.author?.trim() || "coordinator";
-    const topic = input.topic?.trim().toLowerCase() || "directive";
-    const priority = input.priority === "normal" ? "normal" : "high";
-    const targetWorker = input.targetWorker?.trim() || undefined;
-
-    const directive: BlackboardDirective = {
-      seq,
-      ts,
-      author,
-      topic,
-      ...(targetWorker ? { targetWorker } : {}),
-      priority,
-      message,
-    };
-    this.directives.push(directive);
-
-    const event: BlackboardEvent = {
-      seq,
-      ts,
-      type: "directive",
-      author,
-      role: "coordinator",
-      topic,
-      ...(targetWorker ? { targetWorker } : {}),
-      priority,
-      message,
-    };
-    this.appendEvent(event);
-    return { event, directive };
+    const res = this.index.postDirective(input);
+    this.persistEventsAndSpills(res);
+    return { event: res.event, directive: res.directive };
   }
 
   query(filter?: BlackboardQueryFilter): { events: BlackboardEvent[]; snapshot: BlackboardSnapshot } {
-    const matched = filterBlackboardEvents(this.events, filter);
-    return { events: matched, snapshot: this.getSnapshot() };
+    return this.index.query(filter);
   }
 
   updateProposalStatus(
     seq: number,
     status: "pending" | "applied" | "rejected",
   ): BlackboardProposal | null {
-    const proposal = this.proposals.find((p) => p.seq === seq);
-    if (!proposal) return null;
-    proposal.status = status;
-    this.saveSnapshot();
-    return proposal;
+    const res = this.index.updateProposalStatus(seq, status);
+    if (res.proposal) {
+      this.saveSnapshot();
+    }
+    return res.proposal;
   }
 
-  /**
-   * Computes passive delta updates since a worker's last seen seq cursor.
-   * Returns null when nothing relevant changed so zero extra tokens are injected.
-   */
   getDeltaForWorker(
     workerId: string,
     role: string,
     subscribedTopics: readonly string[] = ["*"],
   ): { text: string; count: number; latestSeq: number } | null {
-    const lastSeen = this.cursorByWorker.get(workerId) ?? 0;
-    const latestSeq = this.seq;
-    this.cursorByWorker.set(workerId, latestSeq);
-
-    if (latestSeq <= lastSeen) return null;
-
-    const topicSet = new Set(subscribedTopics.map((t) => t.trim().toLowerCase()).filter(Boolean));
-    const subscribeAll = topicSet.size === 0 || topicSet.has("*");
-
-    const relevant = this.events.filter((e) => {
-      if (e.seq <= lastSeen) return false;
-      if (e.author === workerId) return false;
-
-      if (e.type === "directive") {
-        return !e.targetWorker || e.targetWorker === workerId;
-      }
-      if (e.type === "lead") {
-        return e.priority === "high" || !e.targetRole || e.targetRole === role;
-      }
-      if (e.type === "fact") {
-        if (e.deduplicated) return false;
-        return Boolean(e.conflict) || subscribeAll || topicSet.has(e.topic);
-      }
-      return false;
-    });
-
-    if (relevant.length === 0) return null;
-
-    const lines: string[] = [`[BLACKBOARD DELTA since #${lastSeen} -> #${latestSeq}]`];
-    let totalLen = lines[0]!.length;
-    const MAX_DELTA_CHARS = 1800;
-
-    for (const ev of relevant) {
-      let line = "";
-      if (ev.type === "directive") {
-        const scopeTag = ev.targetWorker ? `@${ev.targetWorker}` : "@all";
-        line = `- #${ev.seq} [DIRECTIVE ${scopeTag}] ${ev.message}`;
-      } else if (ev.type === "lead") {
-        const tag = ev.priority === "high" ? "HIGH LEAD" : "LEAD";
-        line = `- #${ev.seq} [${tag} from ${ev.author} topic=${ev.topic}] ${ev.summary} -> next: ${ev.nextAction}`;
-      } else if (ev.type === "fact") {
-        const cTag = ev.conflict ? " CONFLICT!" : "";
-        line = `- #${ev.seq} [FACT${cTag} ${ev.key}] ${ev.summary}`;
-      }
-      if (!line) continue;
-      if (totalLen + line.length + 1 > MAX_DELTA_CHARS) {
-        lines.push(`... (${relevant.length - lines.length + 1} more events; call board_query to inspect)`);
-        break;
-      }
-      lines.push(line);
-      totalLen += line.length + 1;
-    }
-
-    return {
-      text: lines.join("\n"),
-      count: relevant.length,
-      latestSeq,
-    };
+    return this.index.getDeltaForWorker(workerId, role, subscribedTopics);
   }
 
   getSnapshot(nowMs: number = Date.now()): BlackboardSnapshot {
-    this.pruneExpiredClaims(nowMs);
-    const facts: BlackboardFact[] = [];
-    for (const list of this.factsByKey.values()) {
-      facts.push(...list);
-    }
-    facts.sort((a, b) => a.seq - b.seq);
-
-    return {
-      runId: this.runId,
-      workspaceDir: this.workspaceDir,
-      updatedAt: new Date(nowMs).toISOString(),
-      seq: this.seq,
-      facts,
-      conflicts: [...this.conflicts.values()],
-      activeClaims: [...this.claims.values()],
-      leads: [...this.leads],
-      proposals: [...this.proposals],
-      directives: [...this.directives],
-    };
+    return this.index.getSnapshot(nowMs);
   }
 
   saveSnapshot(nowMs: number = Date.now()): string {

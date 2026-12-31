@@ -1,6 +1,6 @@
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { extname } from "node:path";
-import { normalizeInputPath } from "./workspace.ts";
+import { normalizeInputPath } from "./path-utils.ts";
 
 export type ReverseSampleKind = "apk" | "ipa" | "elf" | "pe" | "macho" | "dex" | "jar" | "so" | "class";
 

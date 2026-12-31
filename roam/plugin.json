@@ -2,7 +2,7 @@
   "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
   "name": "jlan45.cyber",
   "version": "0.2.0",
-  "title": "Pi Cyber",
+  "title": "pi-cyber",
   "description": "Cybersecurity engagements in Pi Roam: pentest and reverse workspaces, scope guardrails, evidence ledgers, reverse MCP lifecycle and blackboard-coordinated subagent swarms. Shares one core with the classic Pi package.",
   "icon": "search",
   "default": "on"

@@ -18,6 +18,31 @@ import {
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import type { CyberModeId } from "./mode.ts";
+import {
+  formatLocalDateTag,
+  normalizeInputPath,
+  sanitizeWorkspaceName,
+} from "./path-utils.ts";
+import {
+  CYBER_WORKSPACE_SUBDIRS,
+  type CyberManifest,
+  type CyberTargetSummary,
+  type CyberWorkspaceState,
+} from "./workspace-model.ts";
+
+export {
+  formatLocalDateTag,
+  normalizeInputPath,
+  quoteShellPath,
+  sanitizeWorkspaceName,
+} from "./path-utils.ts";
+export {
+  CYBER_WORKSPACE_SUBDIRS,
+  type CyberManifest,
+  type CyberTargetSummary,
+  type CyberWorkspaceState,
+  parseCyberManifest,
+} from "./workspace-model.ts";
 
 /** Minimal session reader used when migrating an existing session into a workspace. */
 export type SessionReader = Pick<
@@ -39,40 +64,6 @@ export function getActiveCyberWorkspace(): CyberWorkspaceState | null {
 
 export function setActiveCyberWorkspace(workspace: CyberWorkspaceState | null): void {
   (globalThis as Record<string, unknown>)[CYBER_WORKSPACE_STATE_KEY] = workspace;
-}
-
-export const CYBER_WORKSPACE_SUBDIRS = [
-  "targets",
-  "notes",
-  "evidence",
-  "reports",
-  "pentest",
-  "reverse",
-  "attribution",
-  "remediation",
-] as const;
-
-export interface CyberTargetSummary {
-  name: string;
-  path: string;
-  kind: "file" | "directory";
-  sourcePath?: string;
-  addedAt: string;
-}
-
-export interface CyberManifest {
-  id: string;
-  name: string;
-  createdAt: string;
-  activeMode: CyberModeId | null;
-  targets: CyberTargetSummary[];
-}
-
-export interface CyberWorkspaceState {
-  rootCwd: string;
-  workspaceDir: string;
-  engagementName: string;
-  createdAt: string;
 }
 
 export function getCyberSettingsPath(): string {
@@ -98,27 +89,6 @@ export function getCyberWorkspaceRoot(): string {
     // fall back to the default
   }
   return join(homedir(), "cyber-workspaces");
-}
-
-export function formatLocalDateTag(date: Date = new Date()): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}${month}${day}`;
-}
-
-export function sanitizeWorkspaceName(name: string): string {
-  const cleaned = name.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
-  return cleaned || "engagement";
-}
-
-export function normalizeInputPath(rawPath: string, baseCwd: string): string {
-  const trimmed = rawPath.trim().replace(/^(['"])(.*)\1$/, "$2");
-  if (trimmed === "~") return homedir();
-  if (trimmed.startsWith("~/") || trimmed.startsWith(`~${sep}`)) {
-    return join(homedir(), trimmed.slice(2));
-  }
-  return resolve(baseCwd, trimmed);
 }
 
 function allocateWorkspaceDir(rootCwd: string, baseName: string, dateTag: string): string {
@@ -401,13 +371,6 @@ export function resolvePathInWorkspace(workspaceDir: string, inputPath?: string)
     return workspaceDir;
   }
   return isAbsolute(inputPath) ? inputPath : resolve(workspaceDir, inputPath);
-}
-
-/**
- * Quotes a filesystem path safely for POSIX `sh`/`bash` commands.
- */
-export function quoteShellPath(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 /**

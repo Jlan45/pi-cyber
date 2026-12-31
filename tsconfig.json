@@ -1,9 +1,13 @@
 {
   "extends": "@earendil-works/pi-roam/tsconfig.plugin.json",
   "compilerOptions": {
-    "types": ["node"]
+    "types": [
+      "node"
+    ]
   },
   "include": [
+    "roam/**/*.ts",
+    "roam/**/*.tsx",
     "*.ts",
     "*.tsx",
     "extensions/**/*.ts",
