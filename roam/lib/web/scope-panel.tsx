@@ -163,7 +163,7 @@ function ScopePanelInner({
 				/>
 				<ListEditor
 					title="基础设施白名单 allow_always"
-					hint="DNS、软件源等非目标基础设施，放行时不计越界"
+					hint="DNS、软件源等非目标基础设施，开启 confirm/block 护栏时命中白名单不判越界；默认 off 模式下本就不拦截"
 					placeholder="例如 archive.ubuntu.com"
 					values={allowAlways}
 					canEdit={canEdit}
@@ -201,14 +201,15 @@ function ScopePanelInner({
 						</select>
 					</label>
 					<label className={styles.label}>
-						<span>越界执行策略 enforcement</span>
+						<span>Scope 作用模式 enforcement</span>
 						<select
 							className={styles.select}
 							value={enforcement}
 							disabled={!canEdit}
 							onChange={(e) => setEnforcement(e.target.value as CyberStateData["enforcement"])}
 						>
-							<option value="confirm">confirm — 人工确认审批</option>
+							<option value="off">off — 仅作为目标声明（默认，不做 scope 拦截）</option>
+							<option value="confirm">confirm — 越界人工确认审批</option>
 							<option value="block">block — 硬拦截</option>
 							<option value="prompt-only">prompt-only — 仅提示约束</option>
 						</select>

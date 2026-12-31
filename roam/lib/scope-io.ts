@@ -25,7 +25,7 @@ export function normalizeScope(raw: unknown, fallbackEngagement = ""): CyberScop
 		out_of_scope: strArr(r.out_of_scope),
 		notes: typeof r.notes === "string" ? r.notes : "",
 		...(isNoiseProfile(r.noise_profile) ? { noise_profile: r.noise_profile } : {}),
-		...(isScopeEnforcement(r.enforcement) ? { enforcement: r.enforcement } : {}),
+		enforcement: isScopeEnforcement(r.enforcement) ? r.enforcement : (base.enforcement ?? "off"),
 		allow_always: strArr(r.allow_always),
 	};
 }
@@ -52,7 +52,7 @@ export function scopeToStateFields(scope: CyberScope): Partial<CyberStateData> {
 		allowAlways: [...(scope.allow_always ?? [])],
 		authorization: scope.authorization,
 		noiseProfile: scope.noise_profile ?? "balanced",
-		enforcement: scope.enforcement ?? "confirm",
+		enforcement: scope.enforcement ?? "off",
 		scopeNotes: scope.notes,
 	};
 }

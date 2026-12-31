@@ -127,12 +127,12 @@ export function makeCyberHooks(deps: GuardDeps) {
 			// 2) Main-session pentest scope & noise guardrails.
 			if (!state || state.mode !== "pentest" || !state.workspaceDir) return undefined;
 			const scope = stateToScope(state);
-			const enforcement = scope.enforcement ?? "confirm";
+			const enforcement = scope.enforcement ?? "off";
 			let reason = "";
 			let kind: "scope" | "noise" = "scope";
 			let offending: string[] = [];
 
-			if (enforcement !== "prompt-only" && scope.in_scope.length > 0) {
+			if (enforcement !== "off" && enforcement !== "prompt-only" && scope.in_scope.length > 0) {
 				const hosts = extractHostsFromCommand(command);
 				offending = hosts.filter((h) => !isAllowedAlways(scope, h) && !checkScope(scope, h).ok);
 				if (offending.length > 0) {

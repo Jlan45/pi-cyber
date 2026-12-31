@@ -155,7 +155,8 @@ export function evaluatePentestWorkerBashGuard(input: {
   scope: CyberScope;
   subScope?: readonly string[];
 }): { allowed: boolean; reason?: string } {
-  const hosts = extractHostsFromCommand(input.command);
+  const enforcement = input.scope.enforcement ?? "confirm";
+  const hosts = enforcement === "off" || enforcement === "prompt-only" ? [] : extractHostsFromCommand(input.command);
 
   for (const host of hosts) {
     if (isAllowedAlways(input.scope, host)) continue;

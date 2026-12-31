@@ -38,7 +38,7 @@ export function readScope(workspaceDir: string): CyberScope {
         : [],
       notes: typeof parsed.notes === "string" ? parsed.notes : "",
       ...(isNoiseProfile(parsed.noise_profile) ? { noise_profile: parsed.noise_profile } : {}),
-      ...(isScopeEnforcement(parsed.enforcement) ? { enforcement: parsed.enforcement } : {}),
+      enforcement: isScopeEnforcement(parsed.enforcement) ? parsed.enforcement : (defaultScope().enforcement ?? "off"),
       ...(Array.isArray(parsed.allow_always)
         ? {
             allow_always: parsed.allow_always.filter((x): x is string => typeof x === "string"),

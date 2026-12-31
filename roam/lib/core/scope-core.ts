@@ -8,14 +8,14 @@ import { isIPv6 } from "node:net";
  */
 
 export type NoiseProfile = "quiet" | "balanced" | "aggressive";
-export type ScopeEnforcement = "confirm" | "block" | "prompt-only";
+export type ScopeEnforcement = "off" | "confirm" | "block" | "prompt-only";
 
 export function isNoiseProfile(value: unknown): value is NoiseProfile {
   return value === "quiet" || value === "balanced" || value === "aggressive";
 }
 
 export function isScopeEnforcement(value: unknown): value is ScopeEnforcement {
-  return value === "confirm" || value === "block" || value === "prompt-only";
+  return value === "off" || value === "confirm" || value === "block" || value === "prompt-only";
 }
 
 export interface CyberScope {
@@ -26,7 +26,7 @@ export interface CyberScope {
   notes: string;
   /** Operational noise/rate profile for pentest scanners (`quiet` | `balanced` | `aggressive`). */
   noise_profile?: NoiseProfile;
-  /** Main-session bash scope enforcement mode (`confirm` | `block` | `prompt-only`). */
+  /** Scope mode: `off` (default — scope is target declaration only, no command/anchor blocking) | `confirm` | `block` | `prompt-only`. */
   enforcement?: ScopeEnforcement;
   /**
    * Hosts the guard never blocks: package mirrors, github, tool download sites. They are not
@@ -46,6 +46,7 @@ export function defaultScope(engagement = ""): CyberScope {
     in_scope: [],
     out_of_scope: [],
     notes: "",
+    enforcement: "off",
   };
 }
 
@@ -219,6 +220,10 @@ export function isInScope(scope: CyberScope, target: string): boolean {
  * Returns true if `target` matches `scope.allow_always` (e.g. GitHub, package mirrors)
  * and is NOT explicitly excluded in `out_of_scope`. Does not treat it as an `in_scope` asset.
  */
+/**
+ * Returns true if `target` matches `scope.allow_always` (e.g. GitHub, package mirrors)
+ * and is NOT explicitly excluded in `out_of_scope`. Does not treat it as an `in_scope` asset.
+ */
 export function isAllowedAlways(scope: CyberScope, target: string): boolean {
   const allowList = scope.allow_always;
   if (!allowList || allowList.length === 0) return false;
@@ -356,15 +361,30 @@ export function formatScopePromptSection(scope: CyberScope | null): string {
     ].join("\n");
   }
 
-  return [
-    "当前渗透测试授权范围（scope.json）：",
+  const enforcement = scope.enforcement ?? "off";
+  const lines = [
+    enforcement === "off" || enforcement === "prompt-only"
+      ? "当前渗透目标（scope.json —— scope 仅作为目标声明，enforcement=off 时不做网络/命令 scope 拦截）："
+      : `当前渗透测试授权范围（scope.json，enforcement=${enforcement}）：`,
     `- engagement: ${scope.engagement || "(未命名)"}`,
     `- authorization: ${scope.authorization}`,
     `- noise_profile: ${scope.noise_profile ?? "balanced"}`,
-    `- in_scope: ${scope.in_scope.length > 0 ? scope.in_scope.join(", ") : "(空)"}`,
-    `- out_of_scope: ${scope.out_of_scope.length > 0 ? scope.out_of_scope.join(", ") : "(无)"}`,
+    `- 目标 in_scope: ${scope.in_scope.length > 0 ? scope.in_scope.join(", ") : "(未指定，围绕用户给定目标)"}`,
+    `- 排除目标 out_of_scope: ${scope.out_of_scope.length > 0 ? scope.out_of_scope.join(", ") : "(无)"}`,
     scope.notes ? `- notes: ${scope.notes}` : "- notes: (无)",
-    "工作流：授权确认 → 信息收集 → 漏洞验证/安全评估 → 证据与报告落盘（notes/ evidence/ reports/ pentest/）。",
-    "严禁对 out_of_scope 或未授权目标进行探测；产物以评估与复现说明为主。",
-  ].join("\n");
+  ];
+  if (enforcement === "off" || enforcement === "prompt-only") {
+    lines.push(
+      "工作方式：优先围绕 in_scope 目标开展评估；为分析目标实现而拉取公开源码/依赖包（如 GitHub、npm、PyPI）或查阅资料属于正常动作，直接执行即可，不必就访问非 in_scope 主机请求人工确认。",
+    );
+    if (scope.out_of_scope.length > 0) {
+      lines.push("out_of_scope 列出的是用户明确不希望攻击的目标，请避开对这些目标的主动攻击。");
+    }
+  } else {
+    lines.push(
+      "工作流：授权确认 → 信息收集 → 漏洞验证/安全评估 → 证据与报告落盘（notes/ evidence/ reports/ pentest/）。",
+      "严禁对 out_of_scope 或未授权目标进行探测；产物以评估与复现说明为主。",
+    );
+  }
+  return lines.join("\n");
 }

@@ -280,6 +280,7 @@ function defaultScope(): CyberScope {
 		out_of_scope: [],
 		notes: "worker swarm scope",
 		noise_profile: "balanced",
+		enforcement: "off",
 	} as CyberScope;
 }
 

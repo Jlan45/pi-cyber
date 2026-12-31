@@ -86,7 +86,7 @@ export async function saveScopeMergedEnv(
 		out_of_scope: change.outOfScope ?? current.out_of_scope,
 		notes: change.notes ?? current.notes,
 		noise_profile: change.noiseProfile ?? current.noise_profile ?? "balanced",
-		enforcement: change.enforcement ?? current.enforcement ?? "confirm",
+		enforcement: change.enforcement ?? current.enforcement ?? "off",
 		allow_always: change.allowAlways ?? current.allow_always ?? [],
 	};
 	await writeScopeEnv(env, workspaceDir, next, context);

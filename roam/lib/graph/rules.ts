@@ -1,7 +1,7 @@
 // Pure rules for the dual graph: canonical asset identity, intent dedup and lineage validation,
 // scope admission, terminal outcome synthesis, role markers and prompt/overview formatting.
 
-import { type CyberScope, checkScope, isAllowedAlways } from "../core/scope-core.ts";
+import { type CyberScope, checkScope } from "../core/scope-core.ts";
 import type {
 	AssetRow,
 	AssetType,
@@ -280,11 +280,12 @@ export function outOfScopeAnchorHosts(
 	assets: Array<Pick<AssetRow, "domain" | "ip" | "url">>,
 ): string[] {
 	if (!scope) return [];
+	const mode = scope.enforcement ?? "confirm";
+	if (mode === "off" || mode === "prompt-only") return [];
 	const bad = new Set<string>();
 	for (const asset of assets) {
 		const host = assetHost(asset);
 		if (!host) continue; // reverse artifact (binary/function) or non-network anchor
-		if (isAllowedAlways(scope, host)) continue;
 		if (!checkScope(scope, host).ok) bad.add(host);
 	}
 	return [...bad];
@@ -421,7 +422,8 @@ export function parseGraphRoleMarker(
 export function formatScopeForPrompt(scope: CyberScope | undefined): string {
 	if (!scope) return "（未设置 scope）";
 	return [
-		`- 授权范围 in_scope: ${scope.in_scope.length ? scope.in_scope.join(", ") : "（空）"}`,
+		`- 渗透目标 in_scope: ${scope.in_scope.length ? scope.in_scope.join(", ") : "（空）"}`,
+		`- scope 模式 enforcement: ${scope.enforcement ?? "off"}${(scope.enforcement ?? "off") === "off" ? "（仅作目标声明，不做命令/资产锚点硬拦截）" : ""}`,
 		`- 明确排除 out_of_scope: ${scope.out_of_scope.length ? scope.out_of_scope.join(", ") : "（无）"}`,
 		`- 噪音档位: ${scope.noise_profile}，授权依据: ${scope.authorization}`,
 		scope.notes ? `- 备注: ${scope.notes}` : "",

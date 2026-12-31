@@ -79,6 +79,7 @@ describe("Mode worker guardrails & read-only MCP proxy", () => {
       in_scope: ["api.acme.test", "app.acme.test"],
       out_of_scope: ["prod-db.acme.test"],
       notes: "",
+      enforcement: "confirm" as const,
       noise_profile: "quiet" as const,
     };
 

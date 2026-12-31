@@ -45,7 +45,7 @@ export const CyberStateData = obj({
 	allowAlways: arr(str({ max: 2048 }), { max: 2000 }),
 	authorization: oneOf("explicit", "assumed", "unknown"),
 	noiseProfile: oneOf("quiet", "balanced", "aggressive"),
-	enforcement: oneOf("confirm", "block", "prompt-only"),
+	enforcement: oneOf("off", "confirm", "block", "prompt-only"),
 	scopeNotes: str({ max: 20_000 }),
 	targets: arr(CyberTargetEntry, { max: 500 }),
 	swarmRunId: str({ max: 120 }),
@@ -65,7 +65,7 @@ export const DEFAULT_CYBER_STATE: CyberStateData = {
 	allowAlways: [],
 	authorization: "explicit",
 	noiseProfile: "balanced",
-	enforcement: "confirm",
+	enforcement: "off",
 	scopeNotes: "",
 	targets: [],
 	swarmRunId: "",
@@ -88,7 +88,7 @@ export const CyberScopeChange = obj({
 	allowAlways: opt(arr(str({ max: 2048 }), { max: 2000 })),
 	authorization: opt(oneOf("explicit", "assumed", "unknown")),
 	noiseProfile: opt(oneOf("quiet", "balanced", "aggressive")),
-	enforcement: opt(oneOf("confirm", "block", "prompt-only")),
+	enforcement: opt(oneOf("off", "confirm", "block", "prompt-only")),
 	notes: opt(str({ max: 20_000 })),
 });
 export type CyberScopeChange = Static<typeof CyberScopeChange>;
@@ -100,7 +100,7 @@ export const CyberScopeData = obj({
 	out_of_scope: arr(str()),
 	notes: str(),
 	noise_profile: oneOf("quiet", "balanced", "aggressive"),
-	enforcement: oneOf("confirm", "block", "prompt-only"),
+	enforcement: oneOf("off", "confirm", "block", "prompt-only"),
 	allow_always: arr(str()),
 });
 

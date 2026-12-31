@@ -904,7 +904,7 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 					maxRetries: input.maxRetries,
 					heartbeatSeconds: input.heartbeatSeconds,
 					workspaceDir: input.workspaceDir,
-					scope: clone(input.scope),
+					scope: clone({ ...input.scope, enforcement: input.scope.enforcement ?? "off" }),
 					model: input.model ?? null,
 					originFactId,
 					plannerConversation: "",

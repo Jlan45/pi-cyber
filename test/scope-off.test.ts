@@ -1,0 +1,25 @@
+import assert from "node:assert/strict";
+import { it } from "node:test";
+import { defaultScope } from "../roam/lib/core/scope-core.ts";
+import { evaluatePentestWorkerBashGuard } from "../roam/lib/core/role-core.ts";
+import { outOfScopeAnchorHosts } from "../roam/lib/graph/rules.ts";
+
+it("scope off switch disables host/anchor blocking; allow_always no longer exempts anchor targets under block", () => {
+	const scope = defaultScope("eng");
+	scope.in_scope = ["victim.example.com"];
+	scope.allow_always = ["github.com"];
+
+	const curlCmd = "curl https://raw.githubusercontent.com/a/b/c.py";
+	const ghAsset = { domain: "github.com", ip: "", url: "https://github.com" };
+	const otherAsset = { domain: "evil.example.org", ip: "", url: "https://evil.example.org" };
+
+	// off: neither bash nor anchors are blocked by scope
+	assert.equal(evaluatePentestWorkerBashGuard({ command: curlCmd, scope }).allowed, true);
+	assert.deepEqual(outOfScopeAnchorHosts(scope, [ghAsset, otherAsset]), []);
+
+	// block: bash enforces scope, anchors enforce in_scope even if host is in allow_always (github is infra, not target)
+	const blockScope = { ...scope, enforcement: "block" as const };
+	assert.equal(evaluatePentestWorkerBashGuard({ command: curlCmd, scope: blockScope }).allowed, false);
+	assert.deepEqual(outOfScopeAnchorHosts(blockScope, [ghAsset]), ["github.com"]);
+	assert.deepEqual(outOfScopeAnchorHosts(blockScope, [{ domain: "victim.example.com", ip: "", url: "" }]), []);
+});

@@ -56,6 +56,7 @@ function makeScope(inScope: string[], outOfScope: string[] = []): CyberScope {
 		in_scope: inScope,
 		out_of_scope: outOfScope,
 		notes: "",
+		enforcement: "confirm",
 		noise_profile: "balanced",
 	};
 }
