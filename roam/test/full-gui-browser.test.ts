@@ -387,6 +387,39 @@ rl.on("line", (line) => {
 		`initial scope saved to scope.json: ${foundScopeContent.slice(0, 400)}`,
 	);
 
+	// Regression for the user-reported stuck banner: choosing "会话聊天页" (afterOpen=session) must also auto-open.
+	await page.open("/?app=jlan45.cyber.app");
+	await waitUntil(
+		browser,
+		`!!document.querySelector('[data-cyber="home-task-after-open"]')`,
+		"Cyber home app reopened",
+		30_000,
+	);
+	await typeIntoField(browser, '[data-cyber="home-task-name"]', "home-entry-session-e2e");
+	await typeIntoField(browser, '[data-cyber="home-task-folder"]', homeParent);
+	await browser.evaluate(`(() => {
+		const sel = document.querySelector('[data-cyber="home-task-after-open"]');
+		if (!sel) return false;
+		const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
+		setter.call(sel, "session");
+		sel.dispatchEvent(new Event("change", { bubbles: true }));
+		return true;
+	})()`);
+	await new Promise((r) => setTimeout(r, 200));
+	await waitUntil(
+		browser,
+		`(() => { const b = document.querySelector('[data-cyber="home-task-submit"]'); return b && !b.disabled; })()`,
+		"second home create submit enabled",
+		15_000,
+	);
+	await browser.click('[data-cyber="home-task-submit"]');
+	await waitUntil(
+		browser,
+		`!document.querySelector('[data-cyber="home-cyber-app"]') && location.pathname.includes("/w/")`,
+		"auto-navigated to session chat page (afterOpen=session)",
+		45_000,
+	);
+
 	const details = await browser.evaluate<string[]>("window.__chordErrors || []");
 	assert.equal(
 		browser.errors.length,
