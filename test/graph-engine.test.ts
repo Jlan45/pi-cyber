@@ -1111,3 +1111,22 @@ test("15. 首次提交前复查：openConversation 期间任务被暂停则不�
 	assert.equal(exec2.turnsForNode(drainedId).length, 1, "排空后已认领意图仍提交其 turn");
 	await waitFor(async () => (await backend2.getRun({ runId: drained.runId }))?.status === "done", 3000, "排空后 run done");
 });
+
+test("16. 同一会话启动新 run 时归档旧 run 的子代理行，当前 run 的行保留（官方 SubagentsBar 只显示最新一轮）", async (t) => {
+	const backend = new MemoryGraphBackend();
+	const exec = new FakeSessionExecutor();
+	const engine = new CyberGraphEngine({ backend, exec, debounceMs: 10, reconcileMs: 25, retryBackoffMs: 10 });
+	t.after(async () => {
+		for (const pending of [...exec.pendingTurns]) {
+			pending.resolve({ status: "unanswered", reason: "aborted", detail: "test dispose", text: "" });
+		}
+		await engine.dispose();
+	});
+	const first = await engine.startRun(makeRunInput({ session: "sess-archive", seedIntents: [{ summary: "第一轮", priority: 5 }] }));
+	await waitFor(async () => (await backend.getRun({ runId: first.runId }))?.status === "done", 4000, "第一轮 done");
+	assert.deepEqual(exec.archiveRunCalls, [], "run 结束不归档自己的行，便于事后查看 worker 对话");
+	const second = await engine.startRun(makeRunInput({ session: "sess-archive", seedIntents: [{ summary: "第二轮", priority: 5 }] }));
+	await waitFor(async () => exec.archiveRunCalls.includes(first.runId), 2000, "新 run 归档旧 run 的行");
+	assert.ok(!exec.archiveRunCalls.includes(second.runId), "当前 run 的行不归档");
+	await waitFor(async () => (await backend.getRun({ runId: second.runId }))?.status === "done", 4000, "第二轮 done");
+});

@@ -392,6 +392,9 @@ export class CyberGraphEngine {
 			await this.ensureLoops(runId);
 			this.notifyRun(runId);
 		}
+		// The session's subagent rows keep the newest run's conversations in its bar: a new run archives the rows of
+		// the session's earlier runs (their conversations stay; a resumed earlier run registers them again).
+		await this.archiveEarlierRuns(input.session, runId);
 		return {
 			runId,
 			originFactId: res.originFactId,
@@ -654,15 +657,18 @@ export class CyberGraphEngine {
 		return this.backend.setTodoStatus(input);
 	}
 
-	/** Runs whose session subagent rows were archived already (once a run is over). */
+	/** Runs whose session subagent rows were archived already. */
 	private readonly archivedRuns = new Set<string>();
 
-	/** Archives the run's subagent rows (planner and workers) once it is over; a resumed run registers them again. */
-	private async archiveRunRows(run: RunRow): Promise<void> {
-		if (!TERMINAL_RUN_STATUSES.has(run.status) || this.archivedRuns.has(run.id)) return;
-		this.archivedRuns.add(run.id);
+	/** Archives the subagent rows of the session's runs other than `keep` (planner and workers of each). */
+	private async archiveEarlierRuns(session: string, keep: string): Promise<void> {
 		try {
-			await this.exec.archiveRun({ session: run.session, runId: run.id });
+			const earlier = await this.backend.listRuns({ session, limit: 50 });
+			for (const other of earlier) {
+				if (other.id === keep || this.archivedRuns.has(other.id)) continue;
+				this.archivedRuns.add(other.id);
+				await this.exec.archiveRun({ session, runId: other.id }).catch(() => {});
+			}
 		} catch {
 			// The rows stay; nothing else depends on it.
 		}
@@ -673,10 +679,7 @@ export class CyberGraphEngine {
 		while (!this.signal().aborted) {
 			try {
 				const run = await this.backend.getRun({ runId });
-				if (!run || TERMINAL_RUN_STATUSES.has(run.status)) {
-					if (run) await this.archiveRunRows(run);
-					return;
-				}
+				if (!run || TERMINAL_RUN_STATUSES.has(run.status)) return;
 				if (run.paused || run.status !== "running") {
 					await this.waitForWake(runId, Math.min(this.reconcileMs, 1000));
 					continue;
@@ -1199,10 +1202,7 @@ export class CyberGraphEngine {
 				const drainedTriggers = this.drainTriggers(runId);
 
 				let run = await this.backend.getRun({ runId });
-				if (!run || TERMINAL_RUN_STATUSES.has(run.status)) {
-					if (run) await this.archiveRunRows(run);
-					return;
-				}
+				if (!run || TERMINAL_RUN_STATUSES.has(run.status)) return;
 				if (run.paused || run.status !== "running" || run.draining) continue;
 
 				let overview = await this.backend.overview({ runId, triggerIds: drainedTriggers });
