@@ -15,7 +15,6 @@ import {
 	method,
 	type PiRoamPrincipal,
 	type SessionId,
-	str,
 	unknown,
 } from "@earendil-works/pi-roam/v1";
 import type { CyberScope } from "../core/scope-core.ts";
@@ -63,16 +62,11 @@ for (const name of CYBER_ENGINE_CONTROL_METHODS) controlMembers[name] = method(S
 /** One Server-host singleton controlling all sessions' swarm runs (loops live on Server across page opens). */
 export const CyberEngineControl = cyberPlugin.local("engine-control", {
 	version: 1,
-	params: { key: str() },
+	params: {},
 	members: controlMembers,
 });
 
 import { cyberPlugin } from "../../plugin.ts";
-
-type EngineOfHolder = {
-	engine: CyberGraphEngine;
-	backend: GraphBackend;
-};
 
 type EngineRefType = ReturnType<typeof workerExecRefShape>;
 function workerExecRefShape() {
@@ -84,34 +78,33 @@ function workerExecRefShape() {
 	};
 }
 
-function makeSessionExecutor(getRef: (session: string) => Promise<EngineRefType>): SessionExecutor {
+function makeSessionExecutor(getRef: (session: string) => Promise<EngineRefType>, callCtx: Context): SessionExecutor {
 	return {
 		openConversation: async (input) => {
 			const ref = await getRef(input.session);
 			const { session: _s, ...rest } = input;
-			return (await ref.openConversation(clean(rest), BACKGROUND_CONTEXT)) as { conversation: string };
+			return (await ref.openConversation(clean(rest), callCtx)) as { conversation: string };
 		},
 		runTurn: async (input) => {
 			const ref = await getRef(input.session);
 			const { session: _s, ...rest } = input;
-			return (await ref.runTurn(clean(rest), BACKGROUND_CONTEXT)) as SessionTurnResult;
+			return (await ref.runTurn(clean(rest), callCtx)) as SessionTurnResult;
 		},
 		steer: async (input) => {
 			const ref = await getRef(input.session);
 			const { session: _s, ...rest } = input;
-			await ref.steer(clean(rest), BACKGROUND_CONTEXT);
+			await ref.steer(clean(rest), callCtx);
 		},
 		stopConversation: async (input) => {
 			const ref = await getRef(input.session);
 			const { session: _s, ...rest } = input;
-			await ref.stopConversation(clean(rest), BACKGROUND_CONTEXT);
+			await ref.stopConversation(clean(rest), callCtx);
 		},
 	};
 }
 
 export function serveCyberEngineSession(host: FacetHost<PiRoamPrincipal>): void {
-	// Served with a long linger so releasing a caller's ctx.get reference never retires the background loops;
-	// only host close/reload disposes the engine (onLive routine ctx aborts).
+	// params: {} local object is hostLifetime in Chord (never retires from caller refcount); loops run until host close.
 	host.serve(
 		CyberEngineControl,
 		(_params, self) => {
@@ -126,15 +119,17 @@ export function serveCyberEngineSession(host: FacetHost<PiRoamPrincipal>): void 
 					() => ctx,
 				);
 
-			let readyResolve!: (holder: EngineOfHolder) => void;
-			let readyReject!: (err: unknown) => void;
-			const readyPromise = new Promise<EngineOfHolder>((resolve, reject) => {
-				readyResolve = resolve;
-				readyReject = reject;
-			});
+			let current: { engine: CyberGraphEngine; ready: Promise<void> } | null = null;
 
 			self.onLive(async (ctx) => {
 				let engine: CyberGraphEngine | undefined;
+				let markReady!: () => void;
+				let markFailed!: (err: unknown) => void;
+				const started = new Promise<void>((resolve, reject) => {
+					markReady = resolve;
+					markFailed = reject;
+				});
+				void started.catch(() => {}); // handled by engineOf callers; avoid unhandled rejection on host boot
 				try {
 					const execRefs = new Map<string, Promise<EngineRefType>>();
 					const getRef = (sess: string): Promise<EngineRefType> => {
@@ -142,14 +137,13 @@ export function serveCyberEngineSession(host: FacetHost<PiRoamPrincipal>): void 
 						if (!p) {
 							p = ctx.get(CyberWorkerExec, { session: sess as SessionId }) as unknown as Promise<EngineRefType>;
 							execRefs.set(sess, p);
-							// If a worker lookup fails before resolving, drop cached rejection so next call retries.
 							void p.catch(() => {
 								if (execRefs.get(sess) === p) execRefs.delete(sess);
 							});
 						}
 						return p;
 					};
-					const exec = makeSessionExecutor(getRef);
+					const exec = makeSessionExecutor(getRef, ctx);
 					engine = new CyberGraphEngine({
 						backend: loopBackend,
 						exec,
@@ -161,8 +155,10 @@ export function serveCyberEngineSession(host: FacetHost<PiRoamPrincipal>): void 
 								}
 							: {}),
 					});
-					readyResolve({ engine, backend: loopBackend });
+					const entry = { engine, ready: started };
+					current = entry;
 					await engine.start();
+					markReady();
 					await new Promise<void>((resolve) => {
 						if (ctx.abortSignal?.aborted) {
 							resolve();
@@ -171,15 +167,29 @@ export function serveCyberEngineSession(host: FacetHost<PiRoamPrincipal>): void 
 						ctx.abortSignal?.addEventListener("abort", () => resolve(), { once: true });
 					});
 				} catch (err) {
-					readyReject(err);
+					markFailed(err);
 					if (!ctx.abortSignal?.aborted) throw err;
 				} finally {
+					if (current?.engine === engine) current = null;
 					if (engine) await engine.dispose();
 				}
 			});
 
-			const engineOf = async () => (await readyPromise).engine;
-
+			const engineOf = async (): Promise<CyberGraphEngine> => {
+				for (let i = 0; i < 200; i++) {
+					const c = current;
+					if (c) {
+						try {
+							await c.ready;
+							if (current?.engine === c.engine) return c.engine;
+						} catch {
+							// Fall through to next current attempt (onLive restarts after backoff).
+						}
+					}
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				throw new Error("Cyber engine 尚未就绪（初始化重试中）");
+			};
 			const impl: Record<string, (input: unknown, ctx: Ctx<PiRoamPrincipal>) => Promise<unknown>> = {
 				startRun: async (input) => {
 					const raw = input as Partial<CreateRunInput> & { goal: string; runId?: string };
@@ -238,7 +248,7 @@ export function serveCyberEngineSession(host: FacetHost<PiRoamPrincipal>): void 
 			}
 			return wire as never;
 		},
-		{ linger: 3_600_000 },
+		{},
 	);
 }
 
@@ -280,7 +290,7 @@ export function serveCyberGraphRemotesOnServer(host: FacetHost<PiRoamPrincipal>)
 		(params, _principal, _admitted, self) => {
 			const storeWire = self.get(CyberGraphStore, {});
 			const hubFor = async (ctx: Ctx<PiRoamPrincipal>) =>
-				(await ctx.get(CyberEngineControl, { key: "server" })) as unknown as HubWire;
+				(await ctx.get(CyberEngineControl, {})) as unknown as HubWire;
 			const sessionStr = String(params.session);
 			const callStore = async <T>(ctx: Ctx<PiRoamPrincipal>, name: string, input: unknown): Promise<T> => {
 				const wire = storeWire as unknown as Record<
@@ -446,31 +456,26 @@ export function serveCyberGraphRemotesOnServer(host: FacetHost<PiRoamPrincipal>)
 					const c = await requireCaller(ctx, args.conversation);
 					const b = backendFor(ctx);
 					const nodeId = args.intentId ? await resolveIntentId(ctx, c.runId, args.intentId) : null;
-					const res = await b.getTrace({
+					return b.getTrace({
 						runId: c.runId,
 						...(nodeId ? { node: nodeId } : {}),
 						...(args.stepIds ? { stepIds: args.stepIds } : {}),
+						...(args.query !== undefined ? { query: args.query } : {}),
 						...(args.limit !== undefined ? { limit: args.limit } : {}),
 						...(args.offset !== undefined ? { offset: args.offset } : {}),
 					});
-					if (!args.query?.trim()) return res;
-					const q = args.query.toLowerCase();
-					const filtered = res.steps.filter((s) =>
-						(s.summary + "\n" + s.detail + "\n" + s.tool).toLowerCase().includes(q),
-					);
-					return { steps: filtered, total: filtered.length };
 				},
 				getWorkerOutput: async (args, ctx) => {
 					const c = await requireCaller(ctx, args.conversation);
 					const b = backendFor(ctx);
 					const nodeId = (await resolveIntentId(ctx, c.runId, args.intentId)) ?? args.intentId;
 					const detail = await b.nodeDetail({ runId: c.runId, nodeId });
-					const tr = await b.getTrace({ runId: c.runId, node: nodeId, limit: 500 });
+					const tr = await b.getTrace({ runId: c.runId, node: nodeId, limit: 2000 });
 					const lastText = [...tr.steps].reverse().find((s) => s.kind === "text" && s.detail)?.detail ?? "";
 					return {
 						node: detail.node,
 						outcome: detail.node?.outcome ?? null,
-						text: lastText || detail.node?.outcome?.summary || detail.node?.summary || "",
+						text: detail.node?.outcome?.summary || lastText || detail.node?.summary || "",
 					};
 				},
 				nodeDetail: async (args, ctx) => {
@@ -557,7 +562,15 @@ export function serveCyberGraphRemotesOnServer(host: FacetHost<PiRoamPrincipal>)
 						});
 					}
 					args.items.forEach((item, index) => {
-						const key = item.itemKey?.trim() || `step-${snap.todos.length + index + 1}`;
+						let key = item.itemKey?.trim() || "";
+						if (!key) {
+							let n = snap.todos.length + index + 1;
+							key = `step-${n}`;
+							while (merged.has(key)) {
+								n += 1;
+								key = `step-${n}`;
+							}
+						}
 						const old = merged.get(key);
 						merged.set(key, {
 							itemKey: key,
@@ -573,9 +586,34 @@ export function serveCyberGraphRemotesOnServer(host: FacetHost<PiRoamPrincipal>)
 					const run = await backendFor(ctx).getRun({ runId: args.run });
 					if (!run || run.session !== sessionStr)
 						throw forbidden("cyber graph: appendActivity 的 run 不属于当前会话");
-					return backendFor(ctx).appendActivity(
-						cleanUnknown(args) as Parameters<GraphBackend["appendActivity"]>[0],
-					);
+					if (args.node) {
+						const nd = await backendFor(ctx).nodeDetail({ runId: args.run, nodeId: args.node });
+						if (!nd.node) throw forbidden("cyber graph: trace 目标 node 不属于该 run");
+						if (args.conversation && nd.node.conversation && nd.node.conversation !== args.conversation) {
+							throw forbidden("cyber graph: trace 会话与 intent 绑定不一致");
+						}
+					} else if (
+						args.conversation &&
+						run.plannerConversation &&
+						run.plannerConversation !== args.conversation
+					) {
+						throw forbidden("cyber graph: trace 会话与 planner 绑定不一致");
+					}
+					return backendFor(ctx).appendActivity({
+						runId: args.run,
+						...(args.node !== undefined ? { node: args.node } : {}),
+						...(args.conversation !== undefined ? { conversation: args.conversation } : {}),
+						...(args.worker !== undefined ? { worker: args.worker } : {}),
+						kind: args.kind,
+						...(args.tool !== undefined ? { tool: args.tool } : {}),
+						...(args.toolUseId !== undefined ? { toolUseId: args.toolUseId } : {}),
+						...(args.isError !== undefined ? { isError: args.isError } : {}),
+						summary: args.summary,
+						...(args.detail !== undefined ? { detail: args.detail } : {}),
+						...(args.detailRef !== undefined ? { detailRef: args.detailRef } : {}),
+						...(args.metadata !== undefined ? { metadata: args.metadata } : {}),
+						...(args.tokens !== undefined ? { tokens: args.tokens } : {}),
+					});
 				},
 				overviewForPlanner: async (args, ctx) => {
 					const run = await backendFor(ctx).getRun({ runId: args.run });
@@ -590,6 +628,11 @@ export function serveCyberGraphRemotesOnServer(host: FacetHost<PiRoamPrincipal>)
 					if (!run || run.session !== sessionStr) throw forbidden("cyber graph: run 不属于当前会话");
 					return backendFor(ctx).consumeHints({ runId: args.run, ids: args.ids });
 				},
+				runGuardInfo: async (args, ctx) => {
+					const run = await backendFor(ctx).getRun({ runId: args.run });
+					if (!run || run.session !== sessionStr) throw forbidden("cyber graph: run 不属于当前会话");
+					return { mode: run.mode, scope: run.scope, workspaceDir: run.workspaceDir };
+				},
 			};
 		},
 		{ admit: cyberGraphRpcAdmit },
@@ -599,7 +642,7 @@ export function serveCyberGraphRemotesOnServer(host: FacetHost<PiRoamPrincipal>)
 		CyberEngineRpc,
 		({ session }, _principal, _admitted, _self) => {
 			const hubFor = async (ctx: Ctx<PiRoamPrincipal>) =>
-				(await ctx.get(CyberEngineControl, { key: "server" })) as unknown as HubWire;
+				(await ctx.get(CyberEngineControl, {})) as unknown as HubWire;
 			const sessionStr = String(session);
 			const checkRunSession = async (ctx: Ctx<PiRoamPrincipal>, runId: string): Promise<RunRow> => {
 				const run = (await (await hubFor(ctx)).getRun({ input: { runId } }, ctx)) as RunRow | null;
@@ -621,13 +664,14 @@ export function serveCyberGraphRemotesOnServer(host: FacetHost<PiRoamPrincipal>)
 						session: sessionStr,
 						goal,
 						mode: raw.mode === "reverse" ? "reverse" : "pentest",
+						...(raw.thing !== undefined ? { thing: String(raw.thing) } : {}),
 						scope: (raw.scope as CyberScope) ?? defaultScope(),
 						workspaceDir: String(raw.workspaceDir ?? ""),
-						maxWorkers: Number(raw.maxWorkers ?? 3) || 3,
-						maxTurns: Number(raw.maxTurns ?? 40),
-						intentTimeoutSeconds: Number(raw.intentTimeoutSeconds ?? 180) || 180,
-						maxRetries: Number(raw.maxRetries ?? 2),
-						heartbeatSeconds: Number(raw.heartbeatSeconds ?? 120) || 120,
+						maxWorkers: Math.round(Number(raw.maxWorkers ?? 3)) || 3,
+						maxTurns: Math.round(Number(raw.maxTurns ?? 40)),
+						intentTimeoutSeconds: Math.round(Number(raw.intentTimeoutSeconds ?? 180)) || 180,
+						maxRetries: Math.round(Number(raw.maxRetries ?? 2)),
+						heartbeatSeconds: Math.round(Number(raw.heartbeatSeconds ?? 120)) || 120,
 						stopMode: raw.stopMode === "goal_met" ? "goal_met" : "exhaust_frontier",
 						...(seedIntents ? { seedIntents } : {}),
 					};

@@ -266,7 +266,12 @@ export function makeGraphAgentTools(sessionId: string): HarnessTool[] {
 							summary: args.summary,
 							detail: args.detail,
 							assetIds: args.asset_ids,
-							confidence: args.confidence,
+							confidence:
+								args.confidence === undefined
+									? undefined
+									: args.confidence > 0 && args.confidence < 1
+										? Math.round(args.confidence * 100)
+										: Math.round(args.confidence),
 						}),
 						c,
 					),
@@ -374,7 +379,7 @@ export function makeGraphAgentTools(sessionId: string): HarnessTool[] {
 						summary: it.summary,
 						parentIds: it.parent_ids,
 						assetIds: it.asset_ids,
-						priority: it.priority,
+						priority: it.priority === undefined ? undefined : Math.round(it.priority),
 					}),
 				);
 				const result: unknown = await callRpc(context, (rpc, c) =>

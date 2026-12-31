@@ -2,7 +2,14 @@
 
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
-import { type Ctx, contribute, defineFacet, type PiRoamPrincipal, type Static } from "@earendil-works/pi-roam/v1";
+import {
+	type Ctx,
+	contribute,
+	defineFacet,
+	forbidden,
+	type PiRoamPrincipal,
+	type Static,
+} from "@earendil-works/pi-roam/v1";
 import { serveRequestTypes, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
 import {
@@ -90,7 +97,7 @@ export default defineFacet((host, self) => {
 			const stateVal = StateValue.at(self, thing);
 			const guiVal = GuiValue.at(self, thing);
 			const hubCall = async <T>(methodName: string, input: unknown, ctx: Ctx<PiRoamPrincipal>): Promise<T> => {
-				const ctrl = (await ctx.get(CyberEngineControl, { key: "server" })) as unknown as Record<
+				const ctrl = (await ctx.get(CyberEngineControl, {})) as unknown as Record<
 					string,
 					(args: { input: unknown }, c: Ctx<PiRoamPrincipal>) => Promise<unknown>
 				>;
@@ -100,6 +107,19 @@ export default defineFacet((host, self) => {
 					{ input: JSON.parse(JSON.stringify(input, (_k, v) => (v === undefined ? undefined : v))) },
 					ctx,
 				)) as T;
+			};
+			const ownedSession = String(workspace);
+			const assertRunOwned = async (runId: string, c: Ctx<PiRoamPrincipal>) => {
+				const run = await hubCall<{ session?: string } | null>("getRun", { runId }, c);
+				if (!run || run.session !== ownedSession) throw forbidden("蜂群任务不属于当前会话工作区");
+			};
+			const hubOwned = async <T>(
+				methodName: string,
+				input: { runId: string } & Record<string, unknown>,
+				c: Ctx<PiRoamPrincipal>,
+			): Promise<T> => {
+				await assertRunOwned(input.runId, c);
+				return hubCall<T>(methodName, input, c);
 			};
 			const boardStatusOf = (status: string): "idle" | "running" | "completed" | "failed" | "cancelled" =>
 				status === "done"
@@ -609,7 +629,7 @@ export default defineFacet((host, self) => {
 						"startRun",
 						{
 							id: crypto.randomUUID(),
-							session: args.session || String(workspace),
+							session: ownedSession,
 							thing: String(thing),
 							goal: args.goal,
 							...(args.goals ? { goals: args.goals } : {}),
@@ -657,6 +677,7 @@ export default defineFacet((host, self) => {
 					return res;
 				},
 				graphRunControl: async (args, ctx) => {
+					await assertRunOwned(args.runId, ctx);
 					const res = await hubCall<{ status: string }>(
 						"runControl",
 						{ runId: args.runId, action: args.action },
@@ -680,7 +701,7 @@ export default defineFacet((host, self) => {
 								args.action === "pause"
 									? "蜂群已暂停（在跑意图退回队列，可继续恢复）"
 									: args.action === "drain"
-										? "蜂群排空中：跑完当前意图后不再派发新方向"
+										? "蜂群排空中：未派排队方向已归档停止（可重跑），正在跑完当前意图"
 										: args.action === "stop"
 											? "蜂群已手动终止（全部路径与 trace 已留存）"
 											: `蜂群运行中（${res?.status ?? "running"}）`,
@@ -700,20 +721,20 @@ export default defineFacet((host, self) => {
 					hubCall(
 						"listRuns",
 						{
-							...(args.session ? { session: args.session } : {}),
+							session: ownedSession,
 							limit: args.limit ?? 30,
 						},
 						ctx,
 					),
-				graphRunSnapshot: async (args, ctx) => hubCall("snapshot", args, ctx),
-				graphCoverageAssets: async (args, ctx) => hubCall("coverageAssets", args, ctx),
-				graphIntentControl: async (args, ctx) => hubCall("controlIntent", args, ctx),
-				graphAddIntent: async (args, ctx) => hubCall("addManualIntent", args, ctx),
-				graphAddHint: async (args, ctx) => hubCall("addHint", args, ctx),
-				graphGoalControl: async (args, ctx) => hubCall("goalControl", args, ctx),
-				graphTodoControl: async (args, ctx) => hubCall("todoControl", args, ctx),
+				graphRunSnapshot: async (args, ctx) => hubOwned("snapshot", args, ctx),
+				graphCoverageAssets: async (args, ctx) => hubOwned("coverageAssets", args, ctx),
+				graphIntentControl: async (args, ctx) => hubOwned("controlIntent", args, ctx),
+				graphAddIntent: async (args, ctx) => hubOwned("addManualIntent", args, ctx),
+				graphAddHint: async (args, ctx) => hubOwned("addHint", args, ctx),
+				graphGoalControl: async (args, ctx) => hubOwned("goalControl", args, ctx),
+				graphTodoControl: async (args, ctx) => hubOwned("todoControl", args, ctx),
 				graphTraceSearch: async (args, ctx) =>
-					hubCall(
+					hubOwned(
 						"searchTraces",
 						{
 							runId: args.runId,
@@ -722,9 +743,9 @@ export default defineFacet((host, self) => {
 						},
 						ctx,
 					),
-				graphNodeDetail: async (args, ctx) => hubCall("nodeDetail", args, ctx),
+				graphNodeDetail: async (args, ctx) => hubOwned("nodeDetail", args, ctx),
 				graphGetTrace: async (args, ctx) =>
-					hubCall(
+					hubOwned(
 						"getTrace",
 						{
 							runId: args.runId,
@@ -736,6 +757,7 @@ export default defineFacet((host, self) => {
 						ctx,
 					),
 				graphExportMarkdown: async (args, ctx) => {
+					await assertRunOwned(args.runId, ctx);
 					const out = await hubCall<{ markdown: string; json: string }>(
 						"exportMarkdown",
 						{ runId: args.runId },

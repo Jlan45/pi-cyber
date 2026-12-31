@@ -193,6 +193,7 @@ export const CyberGraphRpc = cyberPlugin.remote("graph-rpc", {
 		),
 		overviewForPlanner: method(obj({ run: str(), triggerIds: opt(arr(str())) }), okOut),
 		consumeHints: method(obj({ run: str(), ids: arr(str()) }), okOut),
+		runGuardInfo: method(obj({ run: str() }), okOut),
 	},
 });
 
@@ -252,6 +253,7 @@ export const CyberWorkerExec = cyberPlugin.remote("worker-exec", {
 				instructions: str(),
 				maxTurns: int(),
 				existingConversation: opt(str()),
+				model: opt(obj({ provider: str(), modelId: str() })),
 			}),
 			okOut,
 		),

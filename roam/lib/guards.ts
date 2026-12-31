@@ -196,6 +196,7 @@ export function makeCyberHooks(deps: GuardDeps) {
 			context: Context,
 		) => {
 			if (call.name !== "bash" || result.isError === true) return result;
+			if (await isGraphManagedConversation(api, context)) return result;
 			const state = deps.currentState();
 			const worker = deps.runtime.workerOf(String(api.conversationId));
 			const inPentest = state?.mode === "pentest" || worker?.mode === "pentest";

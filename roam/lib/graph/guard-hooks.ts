@@ -6,6 +6,7 @@ import type { Context, JsonValue } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv, HookApi, ToolExecutionResult } from "@earendil-works/pi-roam/v1/worker";
 import { hook, ToolTask } from "@earendil-works/pi-roam/v1/worker";
 import type { CyberStateData } from "../../contract.ts";
+import { wrapUntrustedDataEnvelope } from "../core/pentest-guard.ts";
 import { evaluatePentestWorkerBashGuard, evaluateReverseWorkerBashGuard } from "../core/role-core.ts";
 import { type CyberScope, defaultScope } from "../core/scope-core.ts";
 import { writeTextEnv } from "../env-fs.ts";
@@ -41,7 +42,19 @@ export const WORKER_FORBIDDEN_GRAPH_TOOLS = [
 
 const WORKER_FORBIDDEN_GRAPH_SET: ReadonlySet<string> = new Set(WORKER_FORBIDDEN_GRAPH_TOOLS);
 
-export const WORKER_FORBIDDEN_TOOL_NAMES = ["pentest_set_scope", "cyber_off", "cyber_enter", "reverse_tool"] as const;
+export const WORKER_FORBIDDEN_TOOL_NAMES = [
+	"pentest_set_scope",
+	"pentest_set_execution",
+	"pentest_add_target",
+	"pentest_fetch",
+	"pentest_record_assets",
+	"pentest_record_coverage",
+	"pentest_record_finding",
+	"pentest_render_report",
+	"cyber_off",
+	"cyber_enter",
+	"reverse_tool",
+] as const;
 
 const WORKER_FORBIDDEN_TOOL_SET: ReadonlySet<string> = new Set(WORKER_FORBIDDEN_TOOL_NAMES);
 
@@ -69,6 +82,14 @@ export function decideGraphBeforeTool(input: {
 	// Worker guardrails below.
 	if (toolName.startsWith("swarm_")) {
 		return { block: "Graph worker 禁止派发、取消或指挥其它 Swarm 任务（swarm_* 仅限协调会话使用）。" };
+	}
+	if (
+		(toolName.startsWith("pentest_") && toolName !== "pentest_check_scope") ||
+		toolName.startsWith("pi__sessions__")
+	) {
+		return {
+			block: `Graph worker 禁止调用共享状态/会话配置工具 ${toolName}（scope、执行机/目录、目标清单、旧台账写入或会话设置不可由 worker 改动）；请使用 cyber_graph_* 写回资产/事实/漏洞与结局。`,
+		};
 	}
 	if (WORKER_FORBIDDEN_TOOL_SET.has(toolName)) {
 		return {
@@ -105,11 +126,38 @@ export function decideGraphBeforeTool(input: {
 	return undefined;
 }
 
+export interface RunGuardInfo {
+	mode: "pentest" | "reverse";
+	scope: CyberScope;
+	workspaceDir: string;
+}
+
 export interface GraphGuardDeps {
 	sessionId: string;
 	currentState: () => CyberStateData | null;
 	resolveEnv: (conversationId: string, context: Context) => Promise<ExecutionEnv | undefined>;
 	recordActivity: (payload: Record<string, unknown>, context?: Context) => Promise<unknown>;
+	runGuardInfo?: (runId: string, context: Context) => Promise<RunGuardInfo>;
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	return Promise.race([
+		p.then(
+			(v) => {
+				if (timer) clearTimeout(timer);
+				return v;
+			},
+			() => {
+				if (timer) clearTimeout(timer);
+				return undefined;
+			},
+		),
+		new Promise<undefined>((resolve) => {
+			timer = setTimeout(() => resolve(undefined), ms);
+			timer.unref?.();
+		}),
+	]);
 }
 
 function resultTextOf(result: ToolExecutionResult): string {
@@ -124,6 +172,19 @@ function resultTextOf(result: ToolExecutionResult): string {
 }
 
 export function makeGraphGuardHooks(deps: GraphGuardDeps) {
+	const runInfoCache = new Map<string, { at: number; info: RunGuardInfo }>();
+	const getRunInfo = async (runId: string, context: Context): Promise<RunGuardInfo | undefined> => {
+		const hit = runInfoCache.get(runId);
+		if (hit && Date.now() - hit.at < 4000) return hit.info;
+		if (!deps.runGuardInfo) return undefined;
+		try {
+			const info = await withTimeout(deps.runGuardInfo(runId, context), 4000);
+			if (info) runInfoCache.set(runId, { at: Date.now(), info });
+			return info;
+		} catch {
+			return undefined;
+		}
+	};
 	const before = hook(ToolTask, {
 		beforeTool: async (
 			call: { name: string; arguments: JsonValue | Record<string, unknown> },
@@ -135,8 +196,14 @@ export function makeGraphGuardHooks(deps: GraphGuardDeps) {
 				const marker = parseGraphRoleMarker(agent.instructions);
 				if (!marker) return undefined;
 				const state = deps.currentState();
-				const scope = state ? stateToScope(state) : undefined;
-				const mode = state?.mode === "pentest" || state?.mode === "reverse" ? state.mode : "off";
+				const runInfo = marker.role === "worker" ? await getRunInfo(marker.runId, context) : undefined;
+				const scope = runInfo ? runInfo.scope : state ? stateToScope(state) : undefined;
+				const mode = runInfo
+					? runInfo.mode
+					: state?.mode === "pentest" || state?.mode === "reverse"
+						? state.mode
+						: "off";
+				const workspaceDir = runInfo ? runInfo.workspaceDir : state?.workspaceDir;
 				const args =
 					call.arguments && typeof call.arguments === "object" && !Array.isArray(call.arguments)
 						? (call.arguments as Record<string, unknown>)
@@ -147,7 +214,7 @@ export function makeGraphGuardHooks(deps: GraphGuardDeps) {
 					args,
 					mode,
 					...(scope ? { scope } : {}),
-					...(state?.workspaceDir !== undefined ? { workspaceDir: state.workspaceDir } : {}),
+					...(workspaceDir !== undefined ? { workspaceDir } : {}),
 				});
 			} catch {
 				return undefined;
@@ -173,15 +240,17 @@ export function makeGraphGuardHooks(deps: GraphGuardDeps) {
 				} catch {
 					argsText = String(call.arguments ?? "");
 				}
-				const fullDetail = `参数:\n${argsText}\n\n结果:\n${resultTextOf(result)}`;
+				const rawResultText = resultTextOf(result);
+				const fullDetail = `参数:\n${argsText}\n\n结果:\n${rawResultText}`;
 				const detail = fullDetail.slice(0, 60_000);
 				let detailRef: string | undefined;
 
 				if (Buffer.byteLength(fullDetail, "utf8") > 16_384) {
 					try {
 						const env = await deps.resolveEnv(String(api.conversationId), context);
+						const runInfo = runInfoCache.get(marker.runId)?.info;
 						const state = deps.currentState();
-						const baseDir = state?.workspaceDir || env?.cwd || "";
+						const baseDir = runInfo?.workspaceDir || state?.workspaceDir || env?.cwd || "";
 						if (baseDir && env) {
 							const filePath = posix.join(
 								baseDir,
@@ -195,29 +264,40 @@ export function makeGraphGuardHooks(deps: GraphGuardDeps) {
 							detailRef = filePath;
 						}
 					} catch {
-						// Trace spill is best-effort; truncated inline detail still recorded.
+						// Trace spill is best-effort; inline detail still recorded.
 					}
 				}
 
 				try {
-					await deps.recordActivity(
-						{
-							run: marker.runId,
-							...(marker.nodeId ? { node: marker.nodeId } : {}),
-							conversation: String(api.conversationId),
-							worker: marker.role === "planner" ? "planner" : (marker.nodeId ?? "worker"),
-							kind: "tool_result",
-							tool: call.name,
-							toolUseId: call.id,
-							isError: result.isError === true,
-							summary: `${call.name} ${argsText.slice(0, 240)}`.slice(0, 500),
-							detail,
-							...(detailRef ? { detailRef } : {}),
-						},
-						context,
+					await withTimeout(
+						deps.recordActivity(
+							{
+								run: marker.runId,
+								...(marker.nodeId ? { node: marker.nodeId } : {}),
+								conversation: String(api.conversationId),
+								worker: marker.role === "planner" ? "planner" : (marker.nodeId ?? "worker"),
+								kind: "tool_result",
+								tool: call.name,
+								toolUseId: call.id,
+								isError: result.isError === true,
+								summary: `${call.name} ${argsText.slice(0, 240)}`.slice(0, 500),
+								detail,
+								...(detailRef ? { detailRef } : {}),
+							},
+							context,
+						),
+						6000,
 					);
 				} catch {
 					// Never let trace bookkeeping failure break a tool result.
+				}
+
+				// Wrap bash output for the model in an untrusted-data envelope AFTER full raw trace capture.
+				if (call.name === "bash" && result.isError !== true) {
+					const preview = rawResultText.slice(0, 20_000);
+					const { wrapped } = wrapUntrustedDataEnvelope("bash", preview);
+					const nonText = (Array.isArray(result.output) ? result.output : []).filter((p) => p?.type !== "text");
+					return { ...result, output: [{ type: "text" as const, text: wrapped }, ...nonText] };
 				}
 			} catch {
 				// Best-effort trace recording only.

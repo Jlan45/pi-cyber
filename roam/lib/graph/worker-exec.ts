@@ -1,9 +1,15 @@
 // Server-only worker execution RPC served on the session worker host: opens or reuses planner/worker
 // conversations with persistent role markers, runs turns to settlement (with timeout abort), steers and stops.
 
-import { type Context, type FacetHost, type PiRoamPrincipal, until } from "@earendil-works/pi-roam/v1";
+import {
+	BACKGROUND_CONTEXT,
+	type Context,
+	type FacetHost,
+	type PiRoamPrincipal,
+	until,
+} from "@earendil-works/pi-roam/v1";
 import { conversationId, conversationKey, type InputAuthor } from "@earendil-works/pi-roam/v1/harness";
-import { LiveDoc } from "@earendil-works/pi-roam/v1/worker";
+import { LiveDoc, type SubmissionId } from "@earendil-works/pi-roam/v1/worker";
 import { type OpenHarness, SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { cyberPlugin } from "../../plugin.ts";
 import { CyberWorkerExec, cyberWorkerExecAdmit } from "./contracts.ts";
@@ -21,25 +27,33 @@ function errorText(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
 
-function lastAssistantText(messages: unknown): string {
+function lastAssistantText(messages: unknown, skipAssistants = 0): string {
 	if (!Array.isArray(messages)) return "";
-	for (let i = messages.length - 1; i >= 0; i -= 1) {
-		const m = messages[i] as { role?: unknown; content?: unknown } | null;
+	let seen = 0;
+	let last = "";
+	for (const item of messages) {
+		const m = item as { role?: unknown; content?: unknown } | null;
 		if (!m || m.role !== "assistant") continue;
-		if (typeof m.content === "string" && m.content.trim()) return m.content.trim();
+		seen += 1;
+		if (seen <= skipAssistants) continue;
+		if (typeof m.content === "string" && m.content.trim()) {
+			last = m.content.trim();
+			continue;
+		}
 		if (Array.isArray(m.content)) {
-			const texts = m.content
-				.map((p) =>
-					p && typeof p === "object" && typeof (p as { text?: unknown }).text === "string"
-						? (p as { text: string }).text
+			const joined = m.content
+				.map((part) =>
+					part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string"
+						? (part as { text: string }).text
 						: "",
 				)
-				.filter(Boolean);
-			const joined = texts.join("\n").trim();
-			if (joined) return joined;
+				.filter(Boolean)
+				.join("\n")
+				.trim();
+			if (joined) last = joined;
 		}
 	}
-	return "";
+	return last;
 }
 
 function detailString(detail: unknown): string {
@@ -64,15 +78,37 @@ export function serveCyberWorkerExec(host: FacetHost<PiRoamPrincipal>): void {
 			};
 
 			return {
-				openConversation: async ({ runId, nodeId, role, instructions, maxTurns, existingConversation }, ctx) => {
+				openConversation: async (
+					{ runId, nodeId, role, instructions, maxTurns, existingConversation, model },
+					ctx,
+				) => {
 					let tagged = instructions;
 					if (!parseGraphRoleMarker(tagged)) {
 						const marker =
 							role === "planner" ? plannerRoleMarker(runId) : workerRoleMarker(runId, nodeId ?? "unknown");
-						tagged = `${marker}\n${tagged}`;
+						tagged = `${marker}
+${tagged}`;
 					}
 					const openH = await open(ctx);
 					await openH.ready(ctx);
+
+					const hasGraphTools = (tools: readonly { name: string }[]) =>
+						tools.some((t) => t.name === "cyber_graph_overview");
+					const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+					// Wait until the Cyber harness extension is installed and active on this worker before creating
+					// a conversation: a new top-level conversation snapshots its selected extensions at creation time.
+					// Without this wait, a task launched immediately after workspace creation can create conversations
+					// that permanently lack cyber_graph_* tools and the guard/trace hooks.
+					let root = await openH.durable.root(ctx);
+					let rootAgent = await root.agent(ctx);
+					const deadline = Date.now() + 15_000;
+					while (!hasGraphTools(rootAgent.tools) && Date.now() < deadline) {
+						await sleep(150);
+						await openH.ready(ctx);
+						root = await openH.durable.root(ctx);
+						rootAgent = await root.agent(ctx);
+					}
 
 					if (existingConversation) {
 						const conv = await openH.durable.conversation(
@@ -80,24 +116,57 @@ export function serveCyberWorkerExec(host: FacetHost<PiRoamPrincipal>): void {
 							ctx,
 						);
 						if (conv) {
-							await conv.configure({ instructions: tagged, maxTurns: maxTurns > 0 ? maxTurns : null }, ctx);
-							return { conversation: String(existingConversation) };
+							const convAgent = await conv.agent(ctx);
+							// Reuse healthy prior transcript; if the conversation predates Cyber extension activation
+							// (selected extensions frozen without it), fall through to create a fresh armed one instead.
+							if (hasGraphTools(convAgent.tools)) {
+								await conv.configure(
+									{
+										instructions: tagged,
+										maxTurns: maxTurns > 0 ? maxTurns : null,
+										...(model ? { model } : {}),
+									},
+									ctx,
+								);
+								return { conversation: String(existingConversation) };
+							}
 						}
 					}
 
+					// Fall back to the session's root conversation model when no session-wide default model is set
+					// (e.g. model chosen on main conversation only); ownerless conversations don't inherit main's agent.
 					const conv = await openH.durable.createConversation(
 						{
 							ownership: { kind: "ownerless" },
 							agent: {
+								...(model ? { model } : rootAgent.model ? { model: rootAgent.model } : {}),
 								...(maxTurns > 0 ? { maxTurns } : {}),
 								instructions: tagged,
 							},
 						},
 						ctx,
 					);
+					// Verify the created conversation actually selected Cyber extension tools; retry create once after
+					// a short readiness wait if a concurrent part recompute had not yet published into default selection.
+					let createdAgent = await conv.agent(ctx);
+					if (!hasGraphTools(createdAgent.tools) && Date.now() < deadline) {
+						await sleep(300);
+						await openH.ready(ctx);
+						await conv.configure(
+							{
+								instructions: tagged,
+								maxTurns: maxTurns > 0 ? maxTurns : null,
+								...(model ? { model } : rootAgent.model ? { model: rootAgent.model } : {}),
+							},
+							ctx,
+						);
+						createdAgent = await conv.agent(ctx);
+					}
+					if (!hasGraphTools(createdAgent.tools)) {
+						throw new Error("Cyber 图工具扩展尚未在该会话 worker 上生效，已取消创建未装备工具的蜂群会话");
+					}
 					return { conversation: String(conversationKey(conv.id)) };
 				},
-
 				runTurn: async ({ conversation, text, requestId, timeoutMs }, ctx) => {
 					const openH = await open(ctx);
 					await openH.ready(ctx);
@@ -109,7 +178,26 @@ export function serveCyberWorkerExec(host: FacetHost<PiRoamPrincipal>): void {
 						return { status: "unanswered", reason: "no_conversation", detail: "会话不存在", text: "" };
 					}
 
-					const subId = await openH.submit(conversation as never, { text, requestId, author: pluginAuthor }, ctx);
+					let beforeAssistants = 0;
+					try {
+						const beforeView = (await conv.context(ctx)) as unknown as { messages?: readonly unknown[] };
+						beforeAssistants = Array.isArray(beforeView.messages)
+							? beforeView.messages.filter((m) => (m as { role?: unknown } | null)?.role === "assistant").length
+							: 0;
+					} catch {
+						beforeAssistants = 0;
+					}
+					const abortRun = () => {
+						void conv.abort(BACKGROUND_CONTEXT).catch(() => {});
+					};
+					ctx.abortSignal?.addEventListener("abort", abortRun, { once: true });
+					let subId: SubmissionId;
+					try {
+						subId = await openH.submit(conversation as never, { text, requestId, author: pluginAuthor }, ctx);
+					} catch (err) {
+						ctx.abortSignal?.removeEventListener("abort", abortRun);
+						throw err;
+					}
 					const sub = await openH.durable.submission(subId, ctx);
 					if (!sub) {
 						return { status: "unanswered", reason: "no_submission", detail: "提交记录不存在", text: "" };
@@ -120,7 +208,7 @@ export function serveCyberWorkerExec(host: FacetHost<PiRoamPrincipal>): void {
 					if (timeoutMs !== undefined && timeoutMs > 0) {
 						timer = setTimeout(() => {
 							timedOut = true;
-							void conv.abort(ctx).catch(() => {});
+							void conv.abort(BACKGROUND_CONTEXT).catch(() => {});
 						}, timeoutMs);
 						timer.unref?.();
 					}
@@ -140,12 +228,13 @@ export function serveCyberWorkerExec(host: FacetHost<PiRoamPrincipal>): void {
 						detail = errorText(err);
 					} finally {
 						if (timer !== undefined) clearTimeout(timer);
+						ctx.abortSignal?.removeEventListener("abort", abortRun);
 					}
 
 					let lastText = "";
 					try {
 						const view = await conv.context(ctx);
-						lastText = lastAssistantText((view as { messages?: unknown }).messages);
+						lastText = lastAssistantText((view as { messages?: unknown }).messages, beforeAssistants);
 					} catch {
 						// Keep empty text if transcript read fails after settlement.
 					}
@@ -165,6 +254,14 @@ export function serveCyberWorkerExec(host: FacetHost<PiRoamPrincipal>): void {
 				steer: async ({ conversation, text, requestId }, ctx) => {
 					const openH = await open(ctx);
 					await openH.ready(ctx);
+					const conv = await openH.durable.conversation(
+						conversationId(conversation as never) as ConversationIdParam,
+						ctx,
+					);
+					if (!conv) return { ok: false };
+					const live = await openH.durable.snapshot(LiveDoc, conv.id, ctx);
+					// Only steer an actively running turn: an idle worker would start an untracked run that nobody awaits.
+					if (live?.run === undefined) return { ok: false };
 					await openH.submit(
 						conversation as never,
 						{ text, requestId, author: pluginAuthor, whenBusy: "steer" },

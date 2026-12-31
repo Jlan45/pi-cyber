@@ -465,6 +465,20 @@ export const CyberSessionKind = CyberSessionKindV2.evolve((e) =>
 		.addMethod("graphNodeDetail", gw.graphNodeDetail.args, gw.graphNodeDetail.result)
 		.addMethod("graphGetTrace", gw.graphGetTrace.args, gw.graphGetTrace.result)
 		.addMethod("graphExportMarkdown", gw.graphExportMarkdown.args, gw.graphExportMarkdown.result)
+		.changeTick("read", {
+			label: messages.message("tickRead"),
+			gives: [
+				"cyber",
+				"gui",
+				"graphListRuns",
+				"graphRunSnapshot",
+				"graphCoverageAssets",
+				"graphTraceSearch",
+				"graphNodeDetail",
+				"graphGetTrace",
+				"graphExportMarkdown",
+			],
+		})
 		.changeTick("edit", {
 			label: messages.message("tickEdit"),
 			gives: [

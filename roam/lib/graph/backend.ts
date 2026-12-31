@@ -81,11 +81,12 @@ export interface GraphBackend {
 		items: IntentInput[];
 	}): Promise<AddIntentsResult>;
 	claimNext(input: { runId: string; owner: string; leaseMs: number; maxAttempts?: number }): Promise<NodeRow | null>;
-	touchLease(input: { runId: string; nodeId: string; leaseUntil: number }): Promise<void>;
+	touchLease(input: { runId: string; nodeId: string; leaseUntil: number; owner?: string }): Promise<void>;
 	settleIntent(input: {
 		runId: string;
 		nodeId: string;
 		owner: string;
+		expectedAttempts?: number;
 		outcomeState: "done" | "exhausted" | "blocked" | "stopped" | "open";
 		lastText?: string;
 		reason?: string;
@@ -96,6 +97,7 @@ export interface GraphBackend {
 		runId: string;
 		now: number;
 		maxAttempts: number;
+		excludeIds?: string[];
 	}): Promise<{ recovered: string[]; blocked: string[] }>;
 	intentControl(input: {
 		runId: string;
@@ -200,6 +202,7 @@ export interface GraphBackend {
 		node?: string;
 		conversation?: string;
 		stepIds?: number[];
+		query?: string;
 		limit?: number;
 		offset?: number;
 	}): Promise<{ steps: ActivityRow[]; total: number }>;
@@ -248,6 +251,7 @@ export interface SessionExecutor {
 		instructions: string;
 		maxTurns: number;
 		existingConversation?: string;
+		model?: { provider: string; modelId: string };
 	}): Promise<{ conversation: string }>;
 	runTurn(input: {
 		session: string;

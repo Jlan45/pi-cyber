@@ -327,9 +327,9 @@ export class MemoryGraphBackend implements GraphBackend {
 		return copy(next);
 	}
 
-	async touchLease(input: { runId: string; nodeId: string; leaseUntil: number }): Promise<void> {
+	async touchLease(input: { runId: string; nodeId: string; leaseUntil: number; owner?: string }): Promise<void> {
 		const node = this.nodes.get(input.nodeId);
-		if (node && node.run === input.runId && node.state === "running") {
+		if (node && node.run === input.runId && node.state === "running" && (!input.owner || node.owner === input.owner)) {
 			node.leaseUntil = input.leaseUntil;
 			node.updatedAt = nowMs();
 		}
@@ -338,7 +338,14 @@ export class MemoryGraphBackend implements GraphBackend {
 	async settleIntent(input: Param<"settleIntent">): Promise<{ changed: boolean; node: NodeRow | null }> {
 		const run = this.runs.get(input.runId);
 		const node = this.nodes.get(input.nodeId);
-		if (!run || !node || node.run !== run.id || node.kind !== "intent" || node.state !== "running") {
+		if (
+			!run ||
+			!node ||
+			node.run !== run.id ||
+			node.kind !== "intent" ||
+			node.state !== "running" ||
+			(input.expectedAttempts !== undefined && node.attempts !== input.expectedAttempts)
+		) {
 			return { changed: false, node: node ? copy(node) : null };
 		}
 
@@ -387,13 +394,15 @@ export class MemoryGraphBackend implements GraphBackend {
 		runId: string;
 		now: number;
 		maxAttempts: number;
+		excludeIds?: string[];
 	}): Promise<{ recovered: string[]; blocked: string[] }> {
 		const run = this.runs.get(input.runId);
 		const recovered: string[] = [];
 		const blocked: string[] = [];
 		if (!run) return { recovered, blocked };
+		const excluded = new Set(input.excludeIds ?? []);
 		for (const node of this.runIntents(run.id)) {
-			if (node.state !== "running") continue;
+			if (node.state !== "running" || excluded.has(node.id)) continue;
 			if (node.leaseUntil > input.now) continue;
 			node.leaseUntil = 0;
 			node.owner = "";
@@ -501,6 +510,7 @@ export class MemoryGraphBackend implements GraphBackend {
 				return { ok: false, state: node.state, needAbort: false, conversation: node.conversation, message: "运行中请用 steer 或先暂停" };
 			}
 			node.state = "open";
+			node.attempts = 0;
 			node.control = "";
 			node.owner = "";
 			node.leaseUntil = 0;
@@ -824,8 +834,9 @@ export class MemoryGraphBackend implements GraphBackend {
 		openGoals: number;
 	}> {
 		const goals = [...this.nodes.values()].filter((n) => n.run === input.runId && n.kind === "goal");
+		const firstOpenId = input.goalId ? undefined : goals.filter((g) => g.state === "open").sort((a, b) => a.num - b.num)[0]?.id;
 		for (const goal of goals) {
-			if (input.goalId ? goal.id === input.goalId : goal.state === "open") {
+			if (input.goalId ? goal.id === input.goalId : goal.id === firstOpenId && goal.state === "open") {
 				goal.state = "met";
 				goal.updatedAt = nowMs();
 			}

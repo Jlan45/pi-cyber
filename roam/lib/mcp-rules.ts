@@ -7,6 +7,7 @@ const MUTATING_MCP_PATTERNS: readonly RegExp[] = [
 	/(?:^|_)delete(?:_|$)/i,
 	/(?:^|_)remove_/i,
 	/(?:^|_)patch(?:_|$)/i,
+	/(?:^|_)replace(?:_|$)/i,
 	/(?:^|_)write(?:_|$)/i,
 	/(?:^|_)edit(?:_|$)/i,
 	/(?:^|_)modify(?:_|$)/i,

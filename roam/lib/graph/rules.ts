@@ -473,8 +473,8 @@ export function renderOverviewText(overview: Omit<PlannerOverview, "text">): str
 		lines.push(`- ${f.id} [${f.severity}] ${f.name || f.vulnclass}: ${f.summary.slice(0, 180)}`);
 	lines.push("\n【范围内未测资产（前 25 个）】");
 	for (const a of overview.untestedAssets.slice(0, 25)) lines.push(`- ${formatAssetLine(a)}`);
-	lines.push("\n【跨唤醒共享计划 Todo（用 update_todo 更新）】");
-	if (overview.todos.length === 0) lines.push("- （空）串行攻击链请用 update_todo 建立分步清单");
+	lines.push("\n【跨唤醒共享计划 Todo（用 cyber_graph_update_todos 更新）】");
+	if (overview.todos.length === 0) lines.push("- （空）串行攻击链请用 cyber_graph_update_todos 建立分步清单");
 	for (const t of overview.todos) {
 		const mark = t.status === "completed" ? "✔" : t.status === "in_progress" ? "▶" : "☐";
 		lines.push(
@@ -512,9 +512,9 @@ export function buildWorkerInstructions(args: {
 			: "",
 		"【执行与留痕纪律】",
 		"1. 优先用真实工具验证；你的每一步工具调用与结果都会被系统自动记录为 trace，无需重复粘贴全文。",
-		"2. 边探索边写回：新资产用 insert_assets（系统算规范 ID），已确认事实用 record_fact（负结果/排除依据也可写成事实并说明证据），漏洞用 add_finding（先查 list_findings 避免重复上报，附证据与请求响应要点）。",
-		"3. 需要别人过程里的报错片段/隐藏参数时，用 search_all_worker_traces 搜索其他 worker 的过程，再用 get_worker_trace 拉全文；不要重复做别人刚做过的方向。",
-		"4. 结束前务必调用 submit_outcome 交代本条意图结局：有实证用 verified，探明事实用 explored，确认此路不通/已排除用 ruled_out（必须写明排除理由和证据要点），前置条件不足无法做用 blocked。",
+		"2. 边探索边写回：新资产用 cyber_graph_insert_assets（系统算规范 ID），已确认事实用 cyber_graph_record_fact（负结果/排除依据也可写成事实并说明证据），漏洞用 cyber_graph_add_finding（先查 list_findings 避免重复上报，附证据与请求响应要点）。",
+		"3. 需要别人过程里的报错片段/隐藏参数时，用 cyber_graph_search_traces 搜索其他 worker 的过程，再用 cyber_graph_get_trace 拉全文；不要重复做别人刚做过的方向。",
+		"4. 结束前务必调用 cyber_graph_submit_outcome 交代本条意图结局：有实证用 verified，探明事实用 explored，确认此路不通/已排除用 ruled_out（必须写明排除理由和证据要点），前置条件不足无法做用 blocked。",
 		"5. 做完这一条就停止，不要自行扩展到其它无关方向，最后输出精炼的中文总结（含关键证据位置）。",
 	]
 		.filter(Boolean)
@@ -530,8 +530,8 @@ export function buildPlannerInstructions(args: { run: RunRow; scopeText: string 
 		"【工作方式】",
 		"1. 每轮 user 消息已附上 graph_overview 态势与本轮触发变动、当前共享 Todo；无需重复查 overview（除非要翻页/细看某节点）。",
 		"2. 用 add_intent 产出新方向（支持批量 intents 数组）：parent_ids 只能填已存在的 fact/finding 节点 id（不能填 intent/goal/hint），多个事实综合出的方向传多个父节点；全新顶层方向留空会自动挂根事实。系统会按 dedupKey 拒重，不要换措辞重复已 open/running 的方向。",
-		"3. 串行利用链（如 注入点→拿凭证→横向→提权）用 update_todo 把整条链记成待办，本轮只派前置已满足（依赖 fact 已存在）的那一步；相互独立的方向才并行派多条。目标未达成且当前没有任何 open/running 意图时，本轮【必须】至少产出 1 个不重复的新意图，不能让它停摆。",
-		"4. 看到 exhausted / blocked 意图时先用 get_worker_trace / get_worker_output 看真实进度：快突破被掐断的用 continue/retry 思路再派（指明接着哪条 intent 的结果继续）或 steer_work 纠偏；纯故障可重派；老卡同一处换打法。steer_work 可在正在跑的 worker 下一次工具调用前纠偏；方向彻底错误用 kill_work 止损。",
+		"3. 串行利用链（如 注入点→拿凭证→横向→提权）用 cyber_graph_update_todos 把整条链记成待办，本轮只派前置已满足（依赖 fact 已存在）的那一步；相互独立的方向才并行派多条。目标未达成且当前没有任何 open/running 意图时，本轮【必须】至少产出 1 个不重复的新意图，不能让它停摆。",
+		"4. 看到 exhausted / blocked 意图时先用 cyber_graph_get_trace / get_worker_output 看真实进度：快突破被掐断的用 continue/retry 思路再派（指明接着哪条 intent 的结果继续）或 steer_work 纠偏；纯故障可重派；老卡同一处换打法。steer_work 可在正在跑的 worker 下一次工具调用前纠偏；方向彻底错误用 kill_work 止损。",
 		"5. 只有拿到真实目标成果/实证漏洞时才用 prove_goal（可指定 goal_id）。记住 stopMode=exhaust_frontier 时即使目标达成也会继续遍历剩余路径直到 frontier 真正抽干，所以仍需派完有价值的分支；没有未覆盖新方向时允许产出 0 个新意图。",
 		"6. 本轮结束前把已完成的 todo 标 completed（update_todo），把人工 hint 已经吸收转化进意图的无需手动处理（系统会自动归档本轮已见 hint）。",
 	].join("\n");
@@ -540,7 +540,7 @@ export function buildPlannerInstructions(args: { run: RunRow; scopeText: string 
 export function buildWrapUpPrompt(reason: string): string {
 	return [
 		`【收尾阶段 Settlement】你刚才的运行因「${reason}」进入收尾，不能再继续扩展探索。`,
-		"请立刻把你已经获得但还没写进图里的成果补齐写入（用 insert_assets / record_fact / add_finding，附具体证据），然后调用 submit_outcome 总结当前进度、已尝试到哪儿、排除或卡在哪里，最后输出一段简短总结结束。",
+		"请立刻把你已经获得但还没写进图里的成果补齐写入（用 cyber_graph_insert_assets / cyber_graph_record_fact / cyber_graph_add_finding，附具体证据），然后调用 cyber_graph_submit_outcome 总结当前进度、已尝试到哪儿、排除或卡在哪里，最后输出一段简短总结结束。",
 	].join("\n");
 }
 
@@ -602,7 +602,7 @@ export function edgeId(src: string, rel: string, dst: string): string {
 
 export function latestLines(text: string, maxLen: number): string {
 	const t = text.trim();
-	return t.length <= maxLen ? t : t.slice(0, maxLen) + "…";
+	return t.length <= maxLen ? t : `${t.slice(0, maxLen)}…`;
 }
 
 export type { EdgeRow, FindingRow, TodoRow };

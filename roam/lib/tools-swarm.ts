@@ -4,7 +4,9 @@
 import type { Context, Ctx, JsonValue, SessionId } from "@earendil-works/pi-roam/v1";
 import { chord } from "@earendil-works/pi-roam/v1/worker";
 import { Type } from "typebox";
+import type { CyberStateData } from "../contract.ts";
 import { CyberEngineRpc } from "./graph/contracts.ts";
+import { stateToScope } from "./scope-io.ts";
 import { cyberDirectTool } from "./tool-kit.ts";
 
 function stripUndefined(value: Record<string, unknown>): Record<string, unknown> {
@@ -50,7 +52,22 @@ async function resolveRunId(sessionId: string, runId: string | undefined, contex
 }
 
 /** Replaces the legacy dual-path swarm tools with thin wrappers over the Server graph engine. */
-export function makeSwarmCoordinatorTools(sessionId: string) {
+export function makeSwarmCoordinatorTools(
+	sessionId: string,
+	extra?: { thingId?: string; currentState?: () => CyberStateData | null },
+) {
+	const scopeFields = () => {
+		const st = extra?.currentState?.();
+		return st
+			? {
+					scope: stateToScope(st),
+					workspaceDir: st.workspaceDir,
+					...(extra?.thingId ? { thing: extra.thingId } : {}),
+				}
+			: extra?.thingId
+				? { thing: extra.thingId }
+				: {};
+	};
 	return [
 		cyberDirectTool({
 			name: "swarm_start",
@@ -78,10 +95,13 @@ export function makeSwarmCoordinatorTools(sessionId: string) {
 							goal: args.goal,
 							mode: args.mode,
 							stopMode: args.stop_mode,
-							maxWorkers: args.max_workers,
-							maxTurns: args.max_turns_per_intent,
-							intentTimeoutSeconds: args.intent_timeout_seconds,
+							maxWorkers: args.max_workers === undefined ? undefined : Math.round(args.max_workers),
+							maxTurns:
+								args.max_turns_per_intent === undefined ? undefined : Math.round(args.max_turns_per_intent),
+							intentTimeoutSeconds:
+								args.intent_timeout_seconds === undefined ? undefined : Math.round(args.intent_timeout_seconds),
 							seedIntents: args.seed_intents?.map((s) => ({ summary: s })),
+							...scopeFields(),
 						}),
 					},
 					context,
@@ -113,7 +133,12 @@ export function makeSwarmCoordinatorTools(sessionId: string) {
 				const res = await rpcCall(
 					sessionId,
 					"addIntent",
-					{ runId, summary: args.summary, priority: args.priority, assetIds: args.asset_ids },
+					{
+						runId,
+						summary: args.summary,
+						priority: args.priority === undefined ? undefined : Math.round(args.priority),
+						assetIds: args.asset_ids,
+					},
 					context,
 				);
 				return textOut(res, `已向 run ${runId} 投递意图。`);
@@ -205,7 +230,7 @@ export function makeSwarmCoordinatorTools(sessionId: string) {
 		cyberDirectTool({
 			name: "swarm_control",
 			description:
-				"暂停 / 继续 / 排空停止（跑完当前不再派新）/ 立即终止 蜂群任务（不给 intent_id 时作用于整个 run）。",
+				"暂停 / 继续 / 排空停止（未派排队方向归档为已停止可重跑、在跑跑完后收尾）/ 立即终止 蜂群任务（不给 intent_id 时作用于整个 run）。",
 			parameters: Type.Object({
 				run_id: Type.Optional(Type.String()),
 				action: Type.Union([

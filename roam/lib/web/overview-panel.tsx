@@ -1,8 +1,11 @@
 import { Button } from "@earendil-works/elanor-react";
 import type { SessionId, WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { useState } from "react";
+import { useAction } from "@earendil-works/pi-roam/v1/web";
+import { useEffect, useRef, useState } from "react";
 import { makeOp } from "../op-types.ts";
 import styles from "./cyber-gui.module.css";
+import { runStatusLabel } from "./graph-web.ts";
+import type { CyberEditMethods } from "./shared-ui.tsx";
 import {
 	Banner,
 	Chip,
@@ -38,7 +41,69 @@ export function OverviewPanel({
 	const verified = ledger.findings.filter((f) => f.status === "verified").length;
 	const candidate = ledger.findings.filter((f) => f.status === "candidate").length;
 	const runningMcp = gui.mcpServers.filter((s) => s.status === "running").length;
-	const activeWorkers = gui.swarmBoard.workers.filter((w) => w.status === "running").length;
+	const readMethods = held.can.edit ?? (held.can as unknown as { read?: CyberEditMethods }).read;
+	const overviewAction = useAction();
+	const [liveSwarm, setLiveSwarm] = useState<{
+		status: string;
+		running: number;
+		open: number;
+		facts: number;
+		findings: number;
+	} | null>(null);
+	const liveBusyRef = useRef(false);
+	useEffect(() => {
+		const runId = state.swarmRunId;
+		if (!runId || !readMethods || typeof document === "undefined") {
+			setLiveSwarm(null);
+			return;
+		}
+		let cancelled = false;
+		const load = async () => {
+			if (liveBusyRef.current) return;
+			liveBusyRef.current = true;
+			try {
+				const res = await overviewAction.overlap((ctx) =>
+					readMethods.graphRunSnapshot({ runId, nodeLimit: 1, activityLimit: 1 }, ctx),
+				);
+				if (cancelled) return;
+				if (res.kind === "done" && res.value && typeof res.value === "object") {
+					const snap = res.value as unknown as {
+						run?: { status?: string } | null;
+						counts?: { running: number; open: number; facts: number; findings: number };
+					};
+					if (snap.run && snap.counts) {
+						setLiveSwarm({
+							status: snap.run.status ?? "running",
+							running: snap.counts.running,
+							open: snap.counts.open,
+							facts: snap.counts.facts,
+							findings: snap.counts.findings,
+						});
+					}
+				}
+			} finally {
+				liveBusyRef.current = false;
+			}
+		};
+		void load();
+		const timer = setInterval(() => void load(), 3000);
+		return () => {
+			cancelled = true;
+			clearInterval(timer);
+		};
+	}, [state.swarmRunId, readMethods, overviewAction]);
+	const liveBadge = !liveSwarm
+		? gui.swarmBoard.status || state.swarmStatus
+		: liveSwarm.status === "done"
+			? "completed"
+			: liveSwarm.status === "stopped"
+				? "cancelled"
+				: liveSwarm.status === "failed" || liveSwarm.status === "timeout"
+					? "failed"
+					: "running";
+	const activeWorkers = liveSwarm
+		? liveSwarm.running
+		: gui.swarmBoard.workers.filter((w) => w.status === "running").length;
 	const effectiveMachine = machineId || state.machineId || "local";
 
 	return (
@@ -248,14 +313,15 @@ export function OverviewPanel({
 				>
 					<div className={styles.cardHeader}>
 						<span className={styles.fieldHint}>蜂群协同</span>
-						<StatusBadge status={gui.swarmBoard.status || state.swarmStatus} />
+						<StatusBadge status={liveBadge} />
 					</div>
 					<p className={styles.statValue} style={{ fontSize: 18 }}>
 						{activeWorkers} 活跃 worker
 					</p>
 					<span className={styles.mutedSmall}>
-						黑板：{gui.swarmBoard.facts.length} 事实 · {gui.swarmBoard.leads.length} 线索 ·{" "}
-						{gui.swarmBoard.proposals.length} 提案
+						{liveSwarm
+							? `${runStatusLabel(liveSwarm.status)} · 排队 ${liveSwarm.open} · ${liveSwarm.facts} 事实 · ${liveSwarm.findings} 漏洞`
+							: `黑板：${gui.swarmBoard.facts.length} 事实 · ${gui.swarmBoard.leads.length} 线索 · ${gui.swarmBoard.proposals.length} 提案`}
 					</span>
 				</button>
 			</div>

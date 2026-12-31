@@ -3,6 +3,7 @@
 import {
 	BACKGROUND_CONTEXT,
 	type Ctx,
+	eq,
 	type FacetHost,
 	type Implementation,
 	type PiRoamPrincipal,
@@ -443,28 +444,53 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 	};
 
 	const listNodesTx = async (tx: Tx, runId: string): Promise<NodeRow[]> => {
-		const rows = await collect(tx.rows(nodes, query(GraphNodesTable)));
-		return rows.filter((r) => r.run === runId).map(toNode);
+		const rows = await collect(
+			tx.rows(
+				nodes,
+				query(GraphNodesTable).where((r) => eq(r.run, runId)),
+			),
+		);
+		return rows.map(toNode);
 	};
 
 	const listEdgesTx = async (tx: Tx, runId: string): Promise<EdgeRow[]> => {
-		const rows = await collect(tx.rows(edges, query(GraphEdgesTable)));
-		return rows.filter((r) => r.run === runId).map(toEdge);
+		const rows = await collect(
+			tx.rows(
+				edges,
+				query(GraphEdgesTable).where((r) => eq(r.run, runId)),
+			),
+		);
+		return rows.map(toEdge);
 	};
 
 	const listActivityTx = async (tx: Tx, runId: string): Promise<ActivityRow[]> => {
-		const rows = await collect(tx.rows(activity, query(GraphActivityTable)));
-		return rows.filter((r) => r.run === runId).map(toActivity);
+		const rows = await collect(
+			tx.rows(
+				activity,
+				query(GraphActivityTable).where((r) => eq(r.run, runId)),
+			),
+		);
+		return rows.map(toActivity);
 	};
 
 	const listFindingsTx = async (tx: Tx, runId: string): Promise<FindingRow[]> => {
-		const rows = await collect(tx.rows(findings, query(GraphFindingsTable)));
-		return rows.filter((r) => r.run === runId).map(toFinding);
+		const rows = await collect(
+			tx.rows(
+				findings,
+				query(GraphFindingsTable).where((r) => eq(r.run, runId)),
+			),
+		);
+		return rows.map(toFinding);
 	};
 
 	const listTodosTx = async (tx: Tx, runId: string): Promise<TodoRow[]> => {
-		const rows = await collect(tx.rows(todos, query(GraphTodosTable)));
-		return rows.filter((r) => r.run === runId).map(toTodo);
+		const rows = await collect(
+			tx.rows(
+				todos,
+				query(GraphTodosTable).where((r) => eq(r.run, runId)),
+			),
+		);
+		return rows.map(toTodo);
 	};
 
 	const listAllAssetsTx = async (tx: Tx): Promise<AssetRow[]> => {
@@ -538,7 +564,12 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 			if (n.kind === "fact") facts++;
 			else if (n.kind === "finding") findingsCount++;
 		}
-		const raRows = await collect(tx.rows(runAssets, query(GraphRunAssetsTable)));
+		const raRows = await collect(
+			tx.rows(
+				runAssets,
+				query(GraphRunAssetsTable).where((r) => eq(r.run, runId)),
+			),
+		);
 		const assetCount = raRows.filter((r) => r.run === runId && r.nodeId === nodeId).length;
 		return { facts, findings: findingsCount, assets: assetCount };
 	};
@@ -1054,10 +1085,14 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 				return getNodeTx(tx, target.id);
 			}, ctx ?? BACKGROUND_CONTEXT),
 
-		touchLease: async (input: { runId: string; nodeId: string; leaseUntil: number }, ctx?: Ctx<PiRoamPrincipal>) => {
+		touchLease: async (
+			input: { runId: string; nodeId: string; leaseUntil: number; owner?: string },
+			ctx?: Ctx<PiRoamPrincipal>,
+		) => {
 			await self.tx(async (tx) => {
 				const node = await getNodeTx(tx, input.nodeId);
 				if (!node || node.run !== input.runId || node.state !== "running") return;
+				if (input.owner && node.owner !== input.owner) return;
 				tx.update(nodes, { id: node.id }, { leaseUntil: input.leaseUntil, updatedAt: Date.now() });
 			}, ctx ?? BACKGROUND_CONTEXT);
 		},
@@ -1067,6 +1102,7 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 				runId: string;
 				nodeId: string;
 				owner: string;
+				expectedAttempts?: number;
 				outcomeState: "done" | "exhausted" | "blocked" | "stopped" | "open";
 				lastText?: string;
 				reason?: string;
@@ -1080,6 +1116,12 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 				if (!nodeRow || nodeRow.run !== input.runId) return { changed: false, node: null };
 				const node = toNode(nodeRow);
 				if (node.state !== "running") return { changed: false, node: clone(node) };
+				if (input.expectedAttempts !== undefined && node.attempts !== input.expectedAttempts) {
+					return { changed: false, node: clone(node) };
+				}
+				if (input.expectedAttempts !== undefined && input.owner && node.owner !== input.owner) {
+					return { changed: false, node: clone(node) };
+				}
 				const run = await getRunTx(tx, input.runId);
 
 				let target: IntentState = input.outcomeState;
@@ -1123,7 +1165,7 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 						reason: input.reason,
 						traceStartSeq: input.traceStartSeq ?? seqRange.startSeq,
 						traceEndSeq: input.traceEndSeq ?? seqRange.endSeq,
-						stepIds: seqRange.stepIds,
+						stepIds: node.outcomeNote?.stepIds?.length ? node.outcomeNote.stepIds : seqRange.stepIds,
 						now,
 					});
 					tx.update(
@@ -1134,7 +1176,7 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 							outcome,
 							completedAt: now,
 							owner: input.owner || node.owner,
-							control: "",
+							control: target === "paused" ? "pause" : "",
 							leaseUntil: 0,
 							updatedAt: now,
 							blockedReason: target === "blocked" ? (input.reason ?? "blocked") : "",
@@ -1154,14 +1196,21 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 			}, ctx ?? BACKGROUND_CONTEXT),
 
 		recoverExpiredLeases: async (
-			input: { runId: string; now: number; maxAttempts: number },
+			input: { runId: string; now: number; maxAttempts: number; excludeIds?: string[] },
 			ctx?: Ctx<PiRoamPrincipal>,
 		) =>
 			self.tx(async (tx) => {
+				const wallNow = Date.now();
+				const excluded = new Set(input.excludeIds ?? []);
 				const run = await getRunTx(tx, input.runId);
 				if (!run) return { recovered: [], blocked: [] };
 				const expired = (await listNodesTx(tx, input.runId)).filter(
-					(n) => n.kind === "intent" && n.state === "running" && n.leaseUntil > 0 && n.leaseUntil <= input.now,
+					(n) =>
+						n.kind === "intent" &&
+						n.state === "running" &&
+						n.leaseUntil > 0 &&
+						n.leaseUntil <= input.now &&
+						!excluded.has(n.id),
 				);
 				const recovered: string[] = [];
 				const blocked: string[] = [];
@@ -1177,7 +1226,7 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 							stepIds: seqRange.stepIds,
 							traceStartSeq: seqRange.startSeq,
 							traceEndSeq: seqRange.endSeq,
-							now: input.now,
+							now: wallNow,
 						});
 						tx.update(
 							nodes,
@@ -1187,8 +1236,8 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 								control: "",
 								leaseUntil: 0,
 								blockedReason: reason,
-								completedAt: input.now,
-								updatedAt: input.now,
+								completedAt: wallNow,
+								updatedAt: wallNow,
 								outcome,
 							},
 						);
@@ -1210,7 +1259,7 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 								owner: "",
 								leaseUntil: 0,
 								control: "",
-								updatedAt: input.now,
+								updatedAt: wallNow,
 							},
 						);
 						await stateActivityTx(
@@ -1294,7 +1343,7 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 						tx.update(
 							nodes,
 							{ id: node.id },
-							{ state: "open", control: "", owner: "", leaseUntil: 0, updatedAt: now },
+							{ state: "open", control: "", owner: "", leaseUntil: 0, attempts: 0, updatedAt: now },
 						);
 						await stateActivityTx(tx, input.runId, node, `恢复意图入队 #${node.num}`, "paused -> open", "user");
 						return reply(true, "open", false);
@@ -1367,6 +1416,7 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 							control: "",
 							owner: "",
 							leaseUntil: 0,
+							attempts: 0,
 							outcome: null,
 							completedAt: 0,
 							blockedReason: "",
@@ -1914,8 +1964,12 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 				const goals = (await listNodesTx(tx, input.runId)).filter((n) => n.kind === "goal");
 				const now = Date.now();
 				const metIds: string[] = [];
+				const firstOpenId = !input.goalId
+					? goals.filter((g) => g.state === "open").sort((a, b) => a.num - b.num)[0]?.id
+					: undefined;
 				for (const g of goals) {
 					if (input.goalId && g.id !== input.goalId) continue;
+					if (!input.goalId && g.id !== firstOpenId) continue;
 					if (!input.goalId && g.state !== "open") continue;
 					if (g.state !== "met") {
 						tx.update(nodes, { id: g.id }, { state: "met", completedAt: now, updatedAt: now });
@@ -2005,6 +2059,7 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 				node?: string;
 				conversation?: string;
 				stepIds?: number[];
+				query?: string;
 				limit?: number;
 				offset?: number;
 			},
@@ -2017,6 +2072,13 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 				if (input.stepIds && input.stepIds.length > 0) {
 					const wanted = new Set(input.stepIds);
 					rows = rows.filter((r) => wanted.has(r.seq));
+				}
+				const qTokens = (input.query ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+				if (qTokens.length > 0) {
+					rows = rows.filter((r) => {
+						const hay = `${r.summary}\n${r.detail}\n${r.tool}`.toLowerCase();
+						return qTokens.every((tk) => hay.includes(tk));
+					});
 				}
 				rows.sort((a, b) => a.seq - b.seq);
 				const total = rows.length;
@@ -2043,9 +2105,14 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 				const parents = parentIds.map((id) => nodeMap.get(id)).filter((n): n is NodeRow => Boolean(n));
 				const children = childIds.map((id) => nodeMap.get(id)).filter((n): n is NodeRow => Boolean(n));
 
-				const anchorRows = (await collect(tx.rows(anchors, query(GraphAnchorsTable)))).filter(
-					(a) => a.run === input.runId && a.node === node.id,
-				);
+				const anchorRows = (
+					await collect(
+						tx.rows(
+							anchors,
+							query(GraphAnchorsTable).where((r) => eq(r.node, node.id)),
+						),
+					)
+				).filter((a) => a.run === input.runId);
 				const assetIds = [...new Set(anchorRows.map((a) => a.asset))];
 				const assetsList: AssetRow[] = [];
 				for (const aid of assetIds) {
@@ -2063,7 +2130,7 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 					children,
 					edges: edgesList,
 					assets: assetsList,
-					activity: nodeActs.slice(0, 200),
+					activity: nodeActs.slice(Math.max(0, activityTotal - 200)),
 					activityTotal,
 					...(activityTotal > 0
 						? {
@@ -2238,12 +2305,26 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 			self.tx(async (tx): Promise<{ role: "worker" | "planner" | null; runId: string; nodeId?: string }> => {
 				const conv = input.conversation?.trim();
 				if (!conv) return { role: null, runId: "" };
-				const workerNodes = (await collect(tx.rows(nodes, query(GraphNodesTable)))).filter(
-					(r) => r.conversation === conv && r.kind === "intent",
-				);
+				const workerNodes = (
+					await collect(
+						tx.rows(
+							nodes,
+							query(GraphNodesTable).where((r) => eq(r.conversation, conv)),
+						),
+					)
+				)
+					.map(toNode)
+					.filter((r) => r.kind === "intent");
 				workerNodes.sort((a, b) => b.num - a.num || b.updatedAt - a.updatedAt);
 				if (workerNodes[0]) return { role: "worker", runId: workerNodes[0].run, nodeId: workerNodes[0].id };
-				const plannerRuns = (await collect(tx.rows(runs, query(GraphRunsTable))))
+				const plannerRuns = (
+					await collect(
+						tx.rows(
+							runs,
+							query(GraphRunsTable).where((r) => eq(r.plannerConversation, conv)),
+						),
+					)
+				)
 					.map(toRun)
 					.filter((r) => r.plannerConversation === conv)
 					.sort((a, b) => b.updatedAt - a.updatedAt);

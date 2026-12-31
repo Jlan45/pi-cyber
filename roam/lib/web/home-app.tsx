@@ -3,7 +3,13 @@
 // (and optional initial scope and dual-graph swarm run), then opens the Cyber console or session.
 
 import { Button, Stack } from "@earendil-works/elanor-react";
-import { type FolderPath, PI_WORKSPACE, type ThingId, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import {
+	type Context,
+	type FolderPath,
+	PI_WORKSPACE,
+	type ThingId,
+	type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import type { Location } from "@earendil-works/pi-roam/v1/harness";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
@@ -105,13 +111,24 @@ function taskRoutePath(init: { workspace: WorkspaceId; thing?: ThingId }, which:
 	return base;
 }
 
-/** Navigates via the page router's navigate(); falls back to a full location load if still on this app after 1s. */
+let openRouteFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Navigates via the page router's navigate(); falls back to a full load only if address is unchanged after 1s. */
 export function openCyberRoutePath(path: string): void {
+	if (openRouteFallbackTimer) clearTimeout(openRouteFallbackTimer);
+	let beforeHref = "";
+	try {
+		beforeHref = window.location.href;
+	} catch {
+		beforeHref = "";
+	}
 	navigate(path);
-	setTimeout(() => {
+	openRouteFallbackTimer = setTimeout(() => {
+		openRouteFallbackTimer = undefined;
 		try {
+			const unchanged = !beforeHref || window.location.href === beforeHref;
 			const stillHere = Boolean(document.querySelector('[data-cyber="home-cyber-app"]'));
-			if (stillHere) window.location.assign(path);
+			if (unchanged && stillHere) window.location.assign(path);
 		} catch {
 			// Document may be gone after navigation in tests; nothing to do.
 		}
@@ -237,37 +254,42 @@ export function CyberHomeAppView(_props: AppProps) {
 	const [afterOpen, setAfterOpen] = useState<"cyber" | "session">("cyber");
 	const [localError, setLocalError] = useState<string | null>(null);
 	const [pending, setPending] = useState<PendingTaskInit | null>(null);
+	const [retryNonce, setRetryNonce] = useState(0);
 	const [recentTasks, setRecentTasks] = useState<HomeTaskItem[]>([]);
 	const tasksInFlightRef = useRef(false);
 
 	const Picker = useComponent(LocationPicker);
 	const makeIn = useMakeIn();
 	const createAction = useAction();
-	const tasksAction = useAction();
+	const { run: runTasksAction } = useAction();
 	const { machines, defaultId } = useMachineList(PI_WORKSPACE);
 	const piHold = useWorkspace(PI_WORKSPACE, NO_READ);
 	const tasksHold = useHeld(CyberHomeTasks, {}, NO_READ);
+	const tasksHoldRef = useRef(tasksHold);
+	tasksHoldRef.current = tasksHold;
+	const runTasksActionRef = useRef(runTasksAction);
+	runTasksActionRef.current = runTasksAction;
 
 	useEffect(() => {
 		if (!machineId && defaultId) setMachineId(defaultId);
 	}, [machineId, defaultId]);
 
 	const refreshTasks = useCallback(async () => {
-		if (tasksHold.kind !== "ready" || tasksInFlightRef.current) return;
+		const hold = tasksHoldRef.current;
+		if (hold.kind !== "ready" || tasksInFlightRef.current) return;
 		tasksInFlightRef.current = true;
 		try {
-			const ref = tasksHold.held as unknown as {
-				list: (
-					args: { limit: number },
-					ctx: Parameters<Parameters<typeof tasksAction.run>[0]>[0],
-				) => Promise<unknown>;
+			const ref = hold.held as unknown as {
+				list: (args: { limit: number }, ctx: Context) => Promise<unknown>;
 			};
-			const res = await tasksAction.run(async (ctx) => (await ref.list({ limit: 30 }, ctx)) as HomeTaskItem[]);
+			const res = await runTasksActionRef.current(async (ctx) => {
+				return (await ref.list({ limit: 30 }, ctx as never)) as HomeTaskItem[];
+			});
 			if (res.kind === "done" && Array.isArray(res.value)) setRecentTasks(res.value);
 		} finally {
 			tasksInFlightRef.current = false;
 		}
-	}, [tasksHold, tasksAction]);
+	}, []);
 
 	useEffect(() => {
 		void refreshTasks();
@@ -354,11 +376,14 @@ export function CyberHomeAppView(_props: AppProps) {
 
 	const handleInitDone = useCallback(() => {
 		if (!pending) return;
-		openCyberRoutePath(taskRoutePath(pending, pending.afterOpen));
+		const target = pending;
+		setPending(null);
+		openCyberRoutePath(taskRoutePath(target, target.afterOpen));
 	}, [pending]);
-
 	const handleInitFailed = useCallback((msg: string) => {
-		setLocalError(`工作区已创建，但初始化未完成：${msg}。可直接点下方“打开该任务”手动完成配置。`);
+		setLocalError(
+			`工作区已创建，但初始化未完成：${msg}。可点下方“重试初始化”重试，或用“打开会话聊天 / 打开 Cyber 控制台”手动进入。`,
+		);
 	}, []);
 
 	const openItem = (item: HomeTaskItem) => {
@@ -591,12 +616,20 @@ export function CyberHomeAppView(_props: AppProps) {
 					{pending ? (
 						<div className={styles.card}>
 							<FinalizeCreatedTask
-								key={pending.thing}
+								key={`${pending.thing}-${retryNonce}`}
 								init={pending}
 								onDone={handleInitDone}
 								onFailed={handleInitFailed}
 							/>
 							<div className={styles.row} style={{ marginTop: 8 }}>
+								<Button
+									density="compact"
+									hierarchy="secondary"
+									onClick={() => setRetryNonce((n) => n + 1)}
+									data-cyber="home-task-retry-init"
+								>
+									重试初始化
+								</Button>
 								<Button
 									density="compact"
 									hierarchy="secondary"
@@ -659,7 +692,8 @@ export function CyberHomeAppView(_props: AppProps) {
 				</div>
 				{recentTasks.length === 0 ? (
 					<p className={styles.subtle}>
-						暂无蜂群任务记录。通过上方表单勾选“立即启动蜂群”或直接创建后进入控制台启动。
+						暂无蜂群任务记录。可在上方“创建后立即启动多 Agent
+						蜂群目标”填入目标实现建完即跑，或创建后进入控制台启动。
 					</p>
 				) : (
 					<div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>

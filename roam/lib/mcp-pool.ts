@@ -1,7 +1,7 @@
 import type { Context } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import type { MachineProcess, MachineProcessStarter } from "@earendil-works/pi-roam/v1/worker/environments";
-import { defaultMcpGate } from "./graph/mcp-gateway.ts";
+import { defaultMcpGate, mcpServerConcurrencyLimit } from "./graph/mcp-gateway.ts";
 import {
 	buildSpawnArgv,
 	type CyberToolConfig,
@@ -985,7 +985,9 @@ export class RoamMcpPool {
 				signal: context.abortSignal,
 				timeoutMessage: `${server} 调用 ${method} 超时（>${Math.round(entry.timeoutMs / 1000)}s）`,
 			});
-		return method === "tools/call" ? defaultMcpGate.withPermit(server, send) : send();
+		return method === "tools/call"
+			? defaultMcpGate.withPermit(server, send, mcpServerConcurrencyLimit(server))
+			: send();
 	}
 
 	async check(name: string, opts: RoamMcpCheckOptions, context: Context): Promise<string> {

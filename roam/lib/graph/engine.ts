@@ -42,7 +42,7 @@ export class CyberGraphEngine {
 	private readonly plannerLoops = new Map<string, Promise<void>>();
 	private readonly workerLoops = new Map<string, Map<number, Promise<void>>>();
 	private readonly loopPromises = new Set<Promise<void>>();
-	private readonly activeIntents = new Map<string, { runId: string; conversation: string }>();
+	private readonly activeIntents = new Map<string, { runId: string; conversation: string; session: string }>();
 	private readonly triggers = new Map<string, Set<string>>();
 	private readonly runSignals = new Map<string, Set<() => void>>();
 	private readonly notifyVersions = new Map<string, number>();
@@ -116,7 +116,13 @@ export class CyberGraphEngine {
 		for (const set of this.runSignals.values()) set.clear();
 		this.runSignals.clear();
 
-		const pending = [...this.loopPromises];
+		const activeConvs = [...this.activeIntents.values()];
+		const stopActive = Promise.allSettled(
+			activeConvs.map((a) =>
+				this.exec.stopConversation({ session: a.session, conversation: a.conversation }).catch(() => {}),
+			),
+		);
+		const pending = [...this.loopPromises, stopActive];
 		if (pending.length === 0) return;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const timeout = new Promise<void>((resolve) => {
@@ -337,6 +343,19 @@ export class CyberGraphEngine {
 
 		if (action === "drain") {
 			await this.backend.updateRun({ runId, patch: { draining: true } });
+			const pendingOpen = await this.backend.listNodes({ runId, kind: "intent", states: ["open"], limit: 5000 });
+			for (const n of pendingOpen) {
+				try {
+					await this.backend.intentControl({
+						runId,
+						nodeId: n.id,
+						action: "stop",
+						message: "排空停止：未派发方向已归档停止（可手动重跑）",
+					});
+				} catch (err) {
+					this.log(`drain archive open intent ${n.id}: ${String(err)}`);
+				}
+			}
 			this.notifyRun(runId);
 			return { status: "draining" };
 		}
@@ -586,7 +605,7 @@ export class CyberGraphEngine {
 					continue;
 				}
 
-				this.activeIntents.set(claimed.id, { runId, conversation: claimed.conversation });
+				this.activeIntents.set(claimed.id, { runId, conversation: claimed.conversation, session: run.session });
 				try {
 					await this.runOneIntent(runId, slotName, claimed);
 				} catch (err) {
@@ -607,12 +626,14 @@ export class CyberGraphEngine {
 		let conversation = claimed.conversation || "";
 		let leaseTimer: ReturnType<typeof setInterval> | null = null;
 		let leaseMs = 0;
+		const claimedAttempts = claimed.attempts;
 
 		try {
 			const initialRun = await this.backend.getRun({ runId });
 			const initialDetail = await this.backend.nodeDetail({ runId, nodeId: claimed.id });
 			const freshNode = initialDetail.node;
-			if (!initialRun || !freshNode || freshNode.state !== "running") return;
+			if (!initialRun || !freshNode || freshNode.state !== "running" || freshNode.attempts !== claimedAttempts)
+				return;
 			if (initialRun.status !== "running" && !initialRun.paused) {
 				finalAction = { outcomeState: "stopped", lastText: "", reason: "任务已结束" };
 			} else if (initialRun.paused || initialRun.status === "paused") {
@@ -652,6 +673,7 @@ export class CyberGraphEngine {
 							runId,
 							nodeId: freshNode.id,
 							leaseUntil: Date.now() + Math.max(leaseMs, touchEveryMs * 3),
+							owner: slotName,
 						})
 						.catch((err: unknown) => this.log(`touchLease ${freshNode.id}: ${String(err)}`));
 				}, touchEveryMs);
@@ -661,7 +683,19 @@ export class CyberGraphEngine {
 					freshNode.attempts > 1
 						? "【续跑】这条意图此前已尝试过（可能因暂停、故障或超时重新调度），请利用当前会话已有上下文接着推进，不要从零重复已做过的操作。\n"
 						: "";
-				const initialPrompt = `${resumePrefix}开始执行你的意图 #${freshNode.num}：${freshNode.summary}\n（总目标：${initialRun.goal}）。聚焦这一条意图，完成写回后调用 cyber_graph_submit_outcome 交代结局并汇报。`;
+				let steerNotes = "";
+				if (freshNode.steers > 0) {
+					try {
+						const tr = await this.backend.getTrace({ runId, node: freshNode.id, limit: 2000 });
+						const userNotes = tr.steps.filter((st) => st.kind === "user" && st.summary.trim()).slice(-3);
+						if (userNotes.length > 0) {
+							steerNotes = `\n【人工补充/纠偏要点（请纳入本次执行）】\n${userNotes.map((u) => `- ${u.summary}`).join("\n")}\n`;
+						}
+					} catch {
+						// Best-effort steer context
+					}
+				}
+				const initialPrompt = `${resumePrefix}${steerNotes}开始执行你的意图 #${freshNode.num}：${freshNode.summary}\n（总目标：${initialRun.goal}）。聚焦这一条意图，完成写回后调用 cyber_graph_submit_outcome 交代结局并汇报。`;
 				let lastReason = "";
 
 				for (let retry = 0; retry <= initialRun.maxRetries; retry++) {
@@ -669,7 +703,7 @@ export class CyberGraphEngine {
 					const curRun = await this.backend.getRun({ runId });
 					const curDetail = await this.backend.nodeDetail({ runId, nodeId: freshNode.id });
 					const curNode = curDetail.node ?? freshNode;
-					if (!curRun || curNode.state !== "running") return;
+					if (!curRun || curNode.state !== "running" || curNode.attempts !== claimedAttempts) return;
 
 					if (
 						curRun.status === "stopped" ||
@@ -701,14 +735,14 @@ export class CyberGraphEngine {
 					const prompt =
 						retry === 0
 							? initialPrompt
-							: `上一次尝试因外部错误中断（${lastReason}），请基于当前已有上下文继续完成你的意图；已写回的不要重复写，完成后调用 submit_outcome。`;
+							: `上一次尝试因外部错误中断（${lastReason}），请基于当前已有上下文继续完成你的意图；已写回的不要重复写，完成后调用 cyber_graph_submit_outcome。`;
 					let turn: SessionTurnResult;
 					try {
 						turn = await this.exec.runTurn({
 							session: curRun.session,
 							conversation,
 							text: prompt,
-							requestId: `${freshNode.id}:a${curNode.attempts}:r${retry}:${Date.now()}`,
+							requestId: `${freshNode.id}:a${claimedAttempts}:r${retry}:${Date.now()}`,
 							timeoutMs: curRun.intentTimeoutSeconds * 1000,
 						});
 					} catch (err) {
@@ -716,24 +750,27 @@ export class CyberGraphEngine {
 					}
 					lastReason = turn.reason;
 
-					try {
-						await this.backend.appendActivity({
-							runId,
-							node: freshNode.id,
-							conversation,
-							worker: slotName,
-							kind: "text",
-							summary: turn.text ? turn.text.slice(0, 200) : `turn 结束: ${turn.status} (${turn.reason})`,
-							detail: turn.text,
-							isError: turn.status !== "done",
-						});
-					} catch (err) {
-						this.log(`appendActivity worker ${freshNode.id}: ${String(err)}`);
+					if (!this.signal().aborted) {
+						try {
+							await this.backend.appendActivity({
+								runId,
+								node: freshNode.id,
+								conversation,
+								worker: slotName,
+								kind: "text",
+								summary: turn.text ? turn.text.slice(0, 200) : `turn 结束: ${turn.status} (${turn.reason})`,
+								detail: turn.text,
+								isError: turn.status !== "done",
+							});
+						} catch (err) {
+							this.log(`appendActivity worker ${freshNode.id}: ${String(err)}`);
+						}
 					}
 
 					const afterRun = await this.backend.getRun({ runId });
 					const afterDetail = await this.backend.nodeDetail({ runId, nodeId: freshNode.id });
 					const afterNode = afterDetail.node ?? curNode;
+					if (afterNode.attempts !== claimedAttempts || afterNode.state !== "running") return;
 					if (
 						!afterRun ||
 						afterRun.status === "stopped" ||
@@ -769,7 +806,8 @@ export class CyberGraphEngine {
 							latest.status === "running" &&
 							!latest.paused &&
 							latestNode.node?.control !== "cancel" &&
-							latestNode.node?.control !== "pause";
+							latestNode.node?.control !== "pause" &&
+							latestNode.node?.attempts === claimedAttempts;
 						if (canWrapUp) {
 							try {
 								const wrapConv = await this.exec.openConversation({
@@ -809,7 +847,7 @@ export class CyberGraphEngine {
 						}
 						finalAction = {
 							outcomeState: "exhausted",
-							lastText: `${wrapText}\n${turn.text}`.trim(),
+							lastText: (wrapText || turn.text || "").trim(),
 							reason: isMaxTurns ? "max_turns" : "timeout",
 						};
 						break;
@@ -864,7 +902,7 @@ export class CyberGraphEngine {
 				try {
 					const currentDetail = await this.backend.nodeDetail({ runId, nodeId: claimed.id });
 					const currentNode = currentDetail.node;
-					if (currentNode?.state === "running") {
+					if (currentNode?.state === "running" && currentNode.attempts === claimedAttempts) {
 						const action: IntentAction = finalAction ?? {
 							outcomeState: "blocked",
 							lastText: "",
@@ -875,6 +913,7 @@ export class CyberGraphEngine {
 							runId,
 							nodeId: claimed.id,
 							owner: slotName,
+							expectedAttempts: claimedAttempts,
 							outcomeState: action.outcomeState,
 							lastText: action.lastText,
 							...(action.reason !== undefined ? { reason: action.reason } : {}),
@@ -937,6 +976,7 @@ export class CyberGraphEngine {
 
 	private async plannerLoop(runId: string): Promise<void> {
 		let first = true;
+		let consecutivePlannerFails = 0;
 		let observedNotifyVersion = this.notifyVersion(runId);
 		while (!this.signal().aborted) {
 			try {
@@ -1040,6 +1080,7 @@ export class CyberGraphEngine {
 						: "";
 				const userPrompt = `${lead}${hardFloor}\n\n${overview.text}\n\n用 cyber_graph_add_intent 批量派新方向、cyber_graph_update_todos 更新共享计划、cyber_graph_prove_goal 在实证达成时标记目标。`;
 
+				let plannerTurnOk = false;
 				try {
 					const turn = await this.exec.runTurn({
 						session: run.session,
@@ -1048,6 +1089,7 @@ export class CyberGraphEngine {
 						requestId: `${runId}:plan:${roundNo}:${Date.now()}`,
 						timeoutMs: 120000,
 					});
+					plannerTurnOk = turn.status === "done";
 					await this.backend.appendActivity({
 						runId,
 						conversation: plannerConversation,
@@ -1075,6 +1117,32 @@ export class CyberGraphEngine {
 						this.log(`planner error activity: ${String(appendErr)}`);
 					}
 				}
+
+				if (!plannerTurnOk) {
+					consecutivePlannerFails += 1;
+					this.log(
+						`planner turn failed (${consecutivePlannerFails}/5) on run ${runId}; keeping hints and backoff retry`,
+					);
+					if (consecutivePlannerFails >= 5) {
+						await this.backend.updateRun({
+							runId,
+							patch: {
+								status: "failed",
+								completedAt: Date.now(),
+								note: "planner 连续多次模型/超时失败，已停止自动规划以避免误判收敛（可手动恢复）",
+							},
+						});
+						this.notifyRun(runId);
+						return;
+					}
+					if (run.idlePlannerRounds !== 0) {
+						await this.backend.updateRun({ runId, patch: { idlePlannerRounds: 0 } });
+					}
+					await this.sleep(Math.min(this.retryBackoffMs * consecutivePlannerFails, 30_000));
+					if (!this.disposed && !this.signal().aborted) this.notifyRun(runId);
+					continue;
+				}
+				consecutivePlannerFails = 0;
 
 				if (activeHints.length > 0 && !this.disposed) {
 					try {
@@ -1153,6 +1221,7 @@ export class CyberGraphEngine {
 						runId: run.id,
 						now,
 						maxAttempts: Math.max(run.maxRetries + 3, 5),
+						excludeIds: runningNodes.filter((n) => this.activeIntents.has(n.id)).map((n) => n.id),
 					});
 					if (rec.recovered.length > 0 || rec.blocked.length > 0) {
 						this.addTriggers(run.id, rec.recovered);

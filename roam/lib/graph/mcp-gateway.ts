@@ -80,6 +80,12 @@ export class McpConcurrencyGate {
 /** Shared process-wide MCP call gate used by the real MCP pool. */
 export const defaultMcpGate = new McpConcurrencyGate(1);
 
+/** IDA/Ghidra share single IDB/database state (limit 1); other reverse servers get 2. */
+export function mcpServerConcurrencyLimit(server: string): number {
+	const s = server.toLowerCase();
+	return s.includes("ida") || s.includes("ghidra") ? 1 : 2;
+}
+
 const READ_ONLY_PREFIXES: readonly string[] = [
 	"get_",
 	"list_",
@@ -107,6 +113,11 @@ const READ_ONLY_PREFIXES: readonly string[] = [
 	"cfg",
 	"basic_blocks",
 	"pseudocode",
+	"convert_",
+	"check_",
+	"smali",
+	"manifest",
+	"class_source",
 ];
 
 const READ_ONLY_EXACT: ReadonlySet<string> = new Set([
@@ -146,7 +157,7 @@ export function isWorkerMcpReadAllowed(fullToolName: string): {
 			method,
 		};
 	}
-	const lower = method.toLowerCase();
+	const lower = method.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
 	const whitelisted = READ_ONLY_EXACT.has(lower) || READ_ONLY_PREFIXES.some((p) => lower.startsWith(p));
 	if (!whitelisted) {
 		return {

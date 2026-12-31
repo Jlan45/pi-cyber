@@ -22,7 +22,15 @@ import {
 	outcomeLabel,
 	runStatusLabel,
 } from "./graph-web.ts";
-import { Banner, Chip, type CyberHubHeld, EmptyBox, PermissionHint, useHubActions } from "./shared-ui.tsx";
+import {
+	Banner,
+	Chip,
+	type CyberEditMethods,
+	type CyberHubHeld,
+	EmptyBox,
+	PermissionHint,
+	useHubActions,
+} from "./shared-ui.tsx";
 
 type SubTab = "intents" | "coverage" | "chain" | "traces" | "export";
 
@@ -112,6 +120,7 @@ export function SwarmPanel(props: {
 	const session = props.session ?? "";
 	const state = held.data.cyber;
 	const editMethods = held.can.edit;
+	const readMethods = editMethods ?? (held.can as unknown as { read?: CyberEditMethods }).read;
 	const { runEdit, canEdit, action } = useHubActions(held);
 	const queryAction = useAction(held);
 	const pollAction = useAction(held);
@@ -120,6 +129,8 @@ export function SwarmPanel(props: {
 
 	const [runs, setRuns] = useState<RunRow[]>([]);
 	const [selectedRunId, setSelectedRunId] = useState("");
+	const selectedRunRef = useRef(selectedRunId);
+	selectedRunRef.current = selectedRunId;
 	const [snapshot, setSnapshot] = useState<RunSnapshotView | null>(null);
 	const [coverageData, setCoverageData] = useState<CoverageAssetsState | null>(null);
 
@@ -172,9 +183,9 @@ export function SwarmPanel(props: {
 	}, [presetId, presetNonce]);
 
 	const refreshRuns = useCallback(async (): Promise<void> => {
-		if (!editMethods) return;
+		if (!readMethods) return;
 		const res = await runRead((ctx) =>
-			editMethods.graphListRuns(session ? { session, limit: 30 } : { limit: 30 }, ctx),
+			readMethods.graphListRuns(session ? { session, limit: 30 } : { limit: 30 }, ctx),
 		);
 		if (!aliveRef.current) return;
 		const parsed = readCallResult(res);
@@ -190,15 +201,15 @@ export function SwarmPanel(props: {
 		if (newestRunning) {
 			setSelectedRunId((prev) => (prev ? prev : newestRunning.id));
 		}
-	}, [editMethods, runRead, session]);
+	}, [readMethods, runRead, session]);
 
 	const refreshSnapshot = useCallback(
 		async (runId: string): Promise<void> => {
-			if (!editMethods || !runId) return;
+			if (!readMethods || !runId) return;
 			const res = await runRead((ctx) =>
-				editMethods.graphRunSnapshot({ runId, nodeLimit: 1000, activityLimit: 30 }, ctx),
+				readMethods.graphRunSnapshot({ runId, nodeLimit: 1000, activityLimit: 30 }, ctx),
 			);
-			if (!aliveRef.current) return;
+			if (!aliveRef.current || selectedRunRef.current !== runId) return;
 			const parsed = readCallResult(res);
 			if (!parsed.ok) {
 				if (!parsed.busy) setLocalError(parsed.error);
@@ -208,14 +219,14 @@ export function SwarmPanel(props: {
 				setSnapshot(parsed.value as RunSnapshotView);
 			}
 		},
-		[editMethods, runRead],
+		[readMethods, runRead],
 	);
 
 	const loadCoverage = useCallback(
 		async (runId: string): Promise<void> => {
-			if (!editMethods || !runId) return;
-			const res = await runRead((ctx) => editMethods.graphCoverageAssets({ runId, limit: 500 }, ctx));
-			if (!aliveRef.current) return;
+			if (!readMethods || !runId) return;
+			const res = await runRead((ctx) => readMethods.graphCoverageAssets({ runId, limit: 500 }, ctx));
+			if (!aliveRef.current || selectedRunRef.current !== runId) return;
 			const parsed = readCallResult(res);
 			if (!parsed.ok) {
 				if (!parsed.busy) setLocalError(parsed.error);
@@ -225,7 +236,7 @@ export function SwarmPanel(props: {
 				setCoverageData(parsed.value as CoverageAssetsState);
 			}
 		},
-		[editMethods, runRead],
+		[readMethods, runRead],
 	);
 
 	useEffect(() => {
@@ -235,14 +246,14 @@ export function SwarmPanel(props: {
 	}, [refreshRuns, session]);
 
 	useEffect(() => {
-		if (!selectedRunId || !editMethods || typeof document === "undefined") return;
+		if (!selectedRunId || !readMethods || typeof document === "undefined") return;
 		let cancelled = false;
 		const tick = async () => {
 			if (pollInFlightRef.current || cancelled || !aliveRef.current) return;
 			pollInFlightRef.current = true;
 			try {
 				const res = await runPoll((ctx) =>
-					editMethods.graphRunSnapshot({ runId: selectedRunId, nodeLimit: 1000, activityLimit: 30 }, ctx),
+					readMethods.graphRunSnapshot({ runId: selectedRunId, nodeLimit: 1000, activityLimit: 30 }, ctx),
 				);
 				if (cancelled || !aliveRef.current) return;
 				const parsed = readCallResult(res);
@@ -261,7 +272,7 @@ export function SwarmPanel(props: {
 			cancelled = true;
 			clearInterval(timer);
 		};
-	}, [selectedRunId, editMethods, runPoll]);
+	}, [selectedRunId, readMethods, runPoll]);
 
 	useEffect(() => {
 		if (subTab === "coverage" && selectedRunId) {
@@ -317,6 +328,7 @@ export function SwarmPanel(props: {
 			setSelectedRunId(newRunId);
 			setSnapshot(null);
 			setDetailState(null);
+			setExportMd("");
 		}
 		await afterMutation(newRunId || selectedRunId, newRunId ? `已启动蜂群任务（${newRunId}）` : "已提交启动请求");
 	};
@@ -425,16 +437,17 @@ export function SwarmPanel(props: {
 	};
 
 	const openIntentDetail = async (nodeId: string) => {
-		if (!editMethods || !selectedRunId || !nodeId) return;
+		if (!readMethods || !selectedRunId || !nodeId) return;
+		const requestedRun = selectedRunId;
 		setQueryBusy(true);
 		setLocalError(null);
 		try {
 			const res = await runRead(async (ctx) => {
-				const detailRaw = await editMethods.graphNodeDetail({ runId: selectedRunId, nodeId }, ctx);
-				const traceRaw = await editMethods.graphGetTrace({ runId: selectedRunId, node: nodeId, limit: 200 }, ctx);
+				const detailRaw = await readMethods.graphNodeDetail({ runId: requestedRun, nodeId }, ctx);
+				const traceRaw = await readMethods.graphGetTrace({ runId: requestedRun, node: nodeId, limit: 200 }, ctx);
 				return { detailRaw, traceRaw };
 			});
-			if (!aliveRef.current) return;
+			if (!aliveRef.current || selectedRunRef.current !== requestedRun) return;
 			const parsed = readCallResult(res);
 			if (!parsed.ok) {
 				setLocalError(parsed.error);
@@ -452,14 +465,15 @@ export function SwarmPanel(props: {
 	};
 
 	const searchTraces = async () => {
-		if (!editMethods || !selectedRunId) return;
+		if (!readMethods || !selectedRunId) return;
+		const requestedRun = selectedRunId;
 		setQueryBusy(true);
 		setLocalError(null);
 		try {
 			const res = await runRead((ctx) =>
-				editMethods.graphTraceSearch({ runId: selectedRunId, query: traceQuery.trim(), limit: 50 }, ctx),
+				readMethods.graphTraceSearch({ runId: selectedRunId, query: traceQuery.trim(), limit: 50 }, ctx),
 			);
-			if (!aliveRef.current) return;
+			if (!aliveRef.current || selectedRunRef.current !== requestedRun) return;
 			const parsed = readCallResult(res);
 			if (!parsed.ok) {
 				setLocalError(parsed.error);
@@ -472,12 +486,13 @@ export function SwarmPanel(props: {
 	};
 
 	const generateExport = async () => {
-		if (!editMethods || !selectedRunId) return;
+		if (!readMethods || !selectedRunId) return;
+		const requestedRun = selectedRunId;
 		setQueryBusy(true);
 		setLocalError(null);
 		try {
-			const res = await runRead((ctx) => editMethods.graphExportMarkdown({ runId: selectedRunId }, ctx));
-			if (!aliveRef.current) return;
+			const res = await runRead((ctx) => readMethods.graphExportMarkdown({ runId: selectedRunId }, ctx));
+			if (!aliveRef.current || selectedRunRef.current !== requestedRun) return;
 			const parsed = readCallResult(res);
 			if (!parsed.ok) {
 				setLocalError(parsed.error);
@@ -564,6 +579,12 @@ export function SwarmPanel(props: {
 				</Banner>
 			) : null}
 
+			{!canEdit ? (
+				<Banner kind="info" data-cyber="graph-viewer-hint">
+					当前为只读（Viewer）权限：可查看路径、覆盖度、血缘、过程 trace 与导出报告；启动、暂停、重跑等控制操作需要
+					Edit 权限。
+				</Banner>
+			) : null}
 			<div className={styles.card} data-cyber="graph-swarm-controls">
 				<div className={styles.cardHeader}>
 					<h3 className={styles.sectionTitle}>ARTEX 双图蜂群运行控制</h3>
@@ -583,6 +604,7 @@ export function SwarmPanel(props: {
 							setDetailState(null);
 							setCoverageData(null);
 							setTraceHits(null);
+							setExportMd("");
 						}}
 					>
 						<option value="">新建/未选择任务</option>

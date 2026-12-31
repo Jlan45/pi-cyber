@@ -17,6 +17,7 @@ import type { CyberHeld } from "./lib/cyber-access.ts";
 import { makeGraphAgentTools } from "./lib/graph/agent-tools.ts";
 import { CyberGraphRpc } from "./lib/graph/contracts.ts";
 import { makeGraphGuardHooks } from "./lib/graph/guard-hooks.ts";
+import { parseGraphRoleMarker } from "./lib/graph/rules.ts";
 import { serveCyberWorkerExec } from "./lib/graph/worker-exec.ts";
 import { makeCyberHooks } from "./lib/guards.ts";
 import { buildCyberPromptSection } from "./lib/prompt-text.ts";
@@ -86,7 +87,10 @@ export default defineFacet((host, self) => {
 
 			const tools = [makeCyberEnterTool(objects, things as CyberHeld[]), makeCyberOffTool(things as CyberHeld[])];
 			const namespaces: Array<{ name: string; description: string }> = [];
-			let prompt: Array<{ key: string; render: () => string | undefined }> = [];
+			let prompt: Array<{
+				key: string;
+				render: (input: { agent?: { instructions?: string } }) => string | undefined;
+			}> = [];
 			let hooks: ReturnType<typeof makeCyberHooks> = [];
 
 			if (nearest && (mode === "pentest" || mode === "reverse")) {
@@ -99,7 +103,8 @@ export default defineFacet((host, self) => {
 				prompt = [
 					{
 						key: "cyber-workspace",
-						render: () => {
+						render: (input) => {
+							if (parseGraphRoleMarker(input.agent?.instructions)) return undefined;
 							const live = currentState();
 							if (!live || live.mode === "off") return undefined;
 							return buildCyberPromptSection(live, stateToScope(live));
@@ -113,12 +118,22 @@ export default defineFacet((host, self) => {
 			// so planner/worker conversations keep working even if session mode is toggled mid-run.
 			if (nearest) {
 				const sessionId = String(nearest.workspace);
-				tools.push(...makeSwarmCoordinatorTools(sessionId));
+				tools.push(...makeSwarmCoordinatorTools(sessionId, { thingId: String(nearest.thing), currentState }));
 				tools.push(...makeGraphAgentTools(sessionId));
 				const graphHooks = makeGraphGuardHooks({
 					sessionId,
 					currentState,
 					resolveEnv,
+					runGuardInfo: async (runId, dctx) =>
+						chord(async (c) => {
+							const rpc = await c.get(CyberGraphRpc, { session: sessionId as SessionId });
+							return (await (rpc as unknown as Record<string, (a: unknown, c: unknown) => Promise<unknown>>)
+								.runGuardInfo!({ run: runId }, c)) as {
+								mode: "pentest" | "reverse";
+								scope: ReturnType<typeof stateToScope>;
+								workspaceDir: string;
+							};
+						}, dctx),
 					recordActivity: async (payload, dctx) => {
 						if (!dctx) return;
 						const cleanPayload = withoutUndefined(payload);
