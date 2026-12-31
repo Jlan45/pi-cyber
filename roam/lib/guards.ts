@@ -10,15 +10,15 @@ import {
 	ToolTask,
 	withRequestInvocation,
 } from "@earendil-works/pi-roam/v1/worker";
+import type { CyberStateData } from "../contract.ts";
+import { CyberBashApproval } from "../contract.ts";
 import {
 	DEFAULT_SPILL_THRESHOLD_BYTES,
 	detectNoisyCommandInQuietMode,
 	wrapUntrustedDataEnvelope,
-} from "../../src/shared/pentest-guard.ts";
-import { type CyberScope, checkScope, extractHostsFromCommand, isAllowedAlways } from "../../src/shared/scope-core.ts";
-import { evaluatePentestWorkerBashGuard, evaluateReverseWorkerBashGuard } from "../../src/shared/swarm/role-core.ts";
-import type { CyberStateData } from "../contract.ts";
-import { CyberBashApproval } from "../contract.ts";
+} from "./core/pentest-guard.ts";
+import { evaluatePentestWorkerBashGuard, evaluateReverseWorkerBashGuard } from "./core/role-core.ts";
+import { type CyberScope, checkScope, extractHostsFromCommand, isAllowedAlways } from "./core/scope-core.ts";
 import { writeTextEnv } from "./env-fs.ts";
 import { isMutatingMcpToolName } from "./mcp-rules.ts";
 import { stateToScope } from "./scope-io.ts";
@@ -57,6 +57,18 @@ export function makeCyberHooks(deps: GuardDeps) {
 			const convId = String(api.conversationId);
 			const worker = deps.runtime.workerOf(convId);
 			const args = (call.arguments ?? {}) as Record<string, unknown>;
+
+			if (
+				worker &&
+				(call.name === "swarm_dispatch" ||
+					call.name === "swarm_cancel" ||
+					call.name === "swarm_directive" ||
+					call.name === "cyber_off")
+			) {
+				return {
+					block: "蜂群 worker 不能派发/取消/指挥同级 Swarm 任务，也不能退出会话 Cyber 模式；仅 Coordinator 主会话可执行。",
+				};
+			}
 
 			// Worker MCP read-only boundary applies regardless of main mode state after dispatch.
 			if (worker && call.name.startsWith("mcp__")) {

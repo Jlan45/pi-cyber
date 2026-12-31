@@ -24,6 +24,7 @@ import { makeCyberEnterTool, makeCyberOffTool } from "./lib/tools-enter.ts";
 import { makePentestTools } from "./lib/tools-pentest.ts";
 import { makeReverseTools, mcpNamespacesForPart, mcpPoolToolsFromPool } from "./lib/tools-reverse.ts";
 import { makeSwarmCoordinatorTools } from "./lib/tools-swarm.ts";
+import { startWorkerGuiOpsLoop } from "./lib/worker-ops.ts";
 import { cyberPlugin } from "./plugin.ts";
 
 const CYBER_SLASH_HELP = [
@@ -49,9 +50,12 @@ export default defineFacet((host, self) => {
 		};
 		const runtime = new SwarmRoamRuntime(starter);
 		const sessionHarness = self.registry(SessionHarness);
+		let currentNearest: CyberHeld | undefined;
+		let effectGeneration = 0;
 
 		const part = (things: readonly CyberHeld[], objects: SessionObjects) => {
 			const nearest = things.at(-1);
+			currentNearest = nearest;
 			const readRef = nearest ? withTicks(nearest.ref, "read") : undefined;
 			const mode = readRef?.cyber.value.mode ?? "off";
 			const cyberWatch = readRef?.cyber;
@@ -110,10 +114,18 @@ export default defineFacet((host, self) => {
 						}
 					: { again: runtime.bus.subscribe }),
 				effect: async (_h: unknown, context: Context) => {
+					const generation = ++effectGeneration;
+					startWorkerGuiOpsLoop({
+						runtime,
+						sessionHarnessReg: sessionHarness,
+						effectContext: context,
+						getHeld: () => currentNearest,
+						isDisposed: () => context.abortSignal?.aborted === true || effectGeneration !== generation,
+					});
 					context.abortSignal?.addEventListener(
 						"abort",
 						() => {
-							void runtime.pool.dispose();
+							if (effectGeneration === generation) void runtime.pool.dispose();
 						},
 						{ once: true },
 					);

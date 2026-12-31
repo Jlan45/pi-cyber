@@ -68,7 +68,7 @@ export async function loadToolConfigsEnv(
 	return merged;
 }
 
-function pickTarget(state: CyberStateData, targetArg?: string): { targetPath?: string; targetName?: string } {
+export function pickTarget(state: CyberStateData, targetArg?: string): { targetPath?: string; targetName?: string } {
 	if (!state.targets.length) return {};
 	if (targetArg?.trim()) {
 		const q = targetArg.trim().toLowerCase();

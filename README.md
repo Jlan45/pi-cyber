@@ -155,53 +155,53 @@ pi -e ./extensions/pentest/index.ts
 
 **Pi Roam**：
 
-- 在 Plugins 页面点击 **Add plugin**，添加本仓库的文件夹路径（Pi Roam 会通过 `chord.plugins` 找到 `roam/`）；
+- 在 Plugins 页面点击 **Add plugin**，添加本仓库的文件夹路径（Pi Roam 通过 `chord.plugins` 找到 `roam/`）；
 - 或用本机 CLI：`pi-roam plugin install <仓库绝对路径>`；
-- 已发布的 npm 包安装：`pi-roam plugin install npm:pi-cyber`（peer 依赖均标记为 optional，不会在安装一端时强拉另一端的运行时包）。
+- 已发布的 npm 包安装：`pi-roam plugin install npm:pi-cyber`。
 
-安装后在 Pi Roam 中：
+### Pi Roam 图形界面（全部功能均可点击完成，无需敲命令）
 
-1. 在会话输入框直接输入 `/cyber pentest` 或 `/cyber reverse ./sample.apk`，或直接用自然语言说“对 example.com 做渗透评估”。`/cyber` 在补全列表中也会提示。
-2. Agent 调用 `cyber_enter` 后会在会话机器上创建（或绑定）Cyber 工作区、写入标准目录与 `scope.json`、部署当前模式的 `.pi/skills/` 技能，并创建会话级 `Cyber session` 对象绑定模式。
-3. 当前会话头部会出现 **Cyber 状态按钮**，会话右侧 **“+” 菜单**中可打开 **Cyber control** 侧栏（也可按 `Alt+C`），输入框上方有 **Cyber** 快捷按钮，会话的 `+ New` / Settings 也能管理 `Cyber session`。
-4. 按 `Alt+M` 可在渗透/逆向间切换；退出模式输入 `/cyber off` 或调用 `cyber_off`。
+安装后无需输入 `/cyber` 或让模型代劳，以下任一入口都能打开同一个完整工作台：
 
-### 功能对照与 Pi Roam 原生语义差异
+- **会话头部按钮**：每个会话顶部都有 `Cyber` 按钮（进入模式后显示 `Cyber · 渗透` / `Cyber · 逆向`），点击打开全屏弹窗工作台（快捷键 `Alt+C`）。
+- **输入框图标按钮**：会话输入框工具栏（Send 按钮旁）有盾牌图标按钮 `data-cyber-composer-hub`，点击直接弹出工作台；输入框下方的 Cyber 状态条在模式激活时也可点击打开。
+- **会话右侧栏**：会话区域右上角 **“+” 菜单 → Cyber control** 可把同一工作台停靠在侧边分栏（窄宽度下卡片自适应单列，手机上也适配）；点工作台右上角“放大窗口”图标可切换全屏弹窗。
+
+#### 首次进入：Welcome 创建工作区
+
+未开启的会话打开工作台会显示引导卡片：
+
+1. 点击选择 **渗透测试 Pentest** 或 **逆向工程 Reverse** 卡片；
+2. 填项目名称，在原生 **`LocationPicker`**（机器下拉 + 文件夹浏览选择器，可浏览远程机器目录）选择执行机器与保存根目录，或点“使用当前会话目录”；也可填可选目标样本路径（会自动复制进 `targets/`）；
+3. 点击 **创建工作区并进入 … 模式**：页面直接通过服务端 kind 方法完成建区、`scope.json`、技能部署、目标复制与绑定（不经过模型对话，秒级完成）。下方折叠区还能“绑定已有 Cyber 工作区目录”。
+
+#### 工作台 6 个标签页
+
+| 标签页 | 图形化功能 |
+| --- | --- |
+| **概览** | 模式切换（渗透/逆向/退出）、机器与工作区摘要、授权范围/MCP/台账/蜂群统计卡片、快捷操作按钮；未绑定时也可内联建区。顶部实时显示后台队列执行数 `执行中 N` 与可关闭的通知横幅 |
+| **范围护栏** | `in_scope` / `out_of_scope` / `allow_always` 三条列表编辑器（输入添加、逐条移除，支持逗号/换行批量添加）、授权状态/噪音档位/越界策略选择、授权说明；“保存授权范围”直接写 `scope.json` 与状态（`saveScopeGui`）。“实时范围检查”输入目标即显示绿色允许/红色拒绝判定结果 |
+| **目标与执行** | 添加目标（复制进 `targets/`）、设为当前逆向分析样本、移除登记（保留磁盘文件）；当前会话执行机器与目录展示及原生 `LocationPicker` 切换会话 location（`moveLocation`） |
+| **渗透台账** | 统计卡片（资产/范围内资产/已实证/候选/覆盖/缺口）、搜索过滤、子标签查看漏洞发现/资产清单/覆盖缺口；“刷新台账”直接读取工作区 JSON/JSONL；“生成 Markdown 报告”直接在工作区 `reports/` 生成报告并显示路径。漏洞卡片展开可看原文引证、5 轴证伪与核验问题，并有 **重新核验 / 标记误报 / 标记已修复 / 恢复候选** 一键按钮，直接落盘更新 `findings.json` |
+| **逆向工具 (MCP)** | 6 个内置工具（ghidra / ida-pro / rizin / jadx / apk / ipa）+ 自定义 MCP 卡片：显示状态徽章（stopped/starting/running/error/checking）、命名空间、工具数与样本目标；点击 **启动/停止/重载/诊断** 入队后台操作（立即显示进行中状态，完成后自动更新工具数与结果），“一键检查全部”依次健康检查全部工具并可在卡片中展开查看诊断报告与工具列表；上方可选默认分析样本；内置 **自定义 MCP 管理**（增删/启用开关/超时，保存同步 `.cyber/tools.json`）和 **工具路径配置编辑器**（保存同步 `.cyber/tool-paths.json`） |
+| **蜂群协同** | 并发数/默认模型/思考深度默认配置；4 套角色预设一键载入；任务草稿构建器（角色下拉、标题、提示词、子范围或焦点样本）+ **派发蜂群** 按钮（无需对话，后台直接在 Durable 会话里并行运行 worker）；实时运行监控（worker 状态与最新报告自动约 2 秒刷新，支持全部取消/单个取消/刷新状态与黑板）、指导指令下发框（广播或定向指定 worker），以及黑板 **事实（冲突高亮与确认数）/ 线索 / 提案（一键标记采纳或拒绝）** 三个子视图 |
+
+> 状态同步机制：纯文件/范围/台账操作由 `server.ts` 服务端 kind 方法直接通过 `reachMachine` 获取目标机器 `ExecutionEnv` 完成（并检查调用人对机器的 Use 权限）；MCP 池操作与蜂群控制通过写入 `gui.pendingOps` 队列，由 worker 后台循环 `worker-ops.ts` 执行后用 `applyWorkerReport` 写回 `gui` 状态切片，页面通过 `useHeld` 自动实时刷新。
+
+### 经典交互（均保留兼容）
+
+在 Pi Roam 里仍然可以输入 `/cyber pentest`、`/cyber reverse ./app.apk`、`/cyber off`（输入框 `/` 补全也有提示），或用自然语言驱动 Agent 调用 `cyber_enter`、`cyber_off` 和各模式工具。需要人工审批时，越界命令确认与 `pentest_set_scope` 确认会以 **审批卡片 + Inbox 待办** 出现（中文 `zh-Hans` 与英文 `en` 文案均已内置，无语言回退告警）。Swarm 的 LLM `swarm_*` 工具仍走原生 Subagents；界面派发的 Swarm 则走 Durable 会话后台运行。
+
+### 架构对照速览
 
 | 能力 | 经典 Pi | Pi Roam |
 | --- | --- | --- |
-| 模式与工作区状态 | `globalThis` + `pi.events` 广播（进程内单会话） | 每个会话独立的 `CyberSessionKind`（`jlan45.cyber.session`）持久化状态，互不串扰；普通会话只多两个轻量入口工具 `cyber_enter` / `cyber_off` |
-| 会话与工作区绑定 | `SessionManager` 复制 JSONL + `ctx.switchSession` | 原生会话 `location`（`pi__sessions__session__configure`）切到工作区文件夹；会话存于 Durable store，不做 JSONL 文件迁移 |
-| 远程 SSH 执行 | `ssh2` 重写内置文件/bash 工具 + `execution.json` | 用 Pi Roam 原生 `pi.ssh.host`（凭证进 vault、人工信任 host key）+ 会话 `location`；`pentest_set_execution` 切换 location 到目标 Machine，内置工具原生远端执行；worker 文件 I/O 全部走会话当前 `ExecutionEnv`（`api.env`） |
-| Scope / Quiet 护栏 | `tool_call` hook + `ctx.ui.confirm` 弹窗 | Durable `ToolTask` `beforeTool` hook：`block` 直接拦截；`confirm` 挂起调用并发起 **`CyberBashApproval` Request**（人在会话卡片或 Inbox 审批，`RequestSettled` 信号唤醒，改命令即拒绝） |
-| 不可信输出防护 | `tool_result` nonce 包裹 + 大输出落盘 | `afterTool` hook 同样包裹 `[[PI_CYBER_DATA]]` 随机 nonce 信封并中和伪造标记；超大 bash 输出写入会话机器的 `evidence/raw/` |
-| 渗透台账与报告 | `pentest/assets.json`、coverage.jsonl、findings.json（5 轴证伪 + 原文引证） | 完整复刻到 `ExecutionEnv` 读写，文件格式一致；`pentest_set_scope` 默认经 `CyberScopeApproval` Request 确认后落盘（`skip_confirm: true` 可跳过） |
-| 逆向 MCP | `pi.registerMcpServer` 动态注入 | 会话级 `RoamMcpPool` 通过 Pi Roam `MachineProcesses` 在会话机器上启动 stdio 进程（远程机器上同样可用），以 `mcp__<server>__<tool>` 命名空间工具暴露给 Code Mode（如 `mcp__ghidra`、`mcp__ida_pro`），支持 start/stop/reload/status/check |
-| 自定义逆向 MCP 与工具路径 | `tools.json` + `~/.pi/agent/pi-cyber/tool-paths.json` | 内置 6 个工具配置外，可在工作区 `.cyber/tools.json` 写入 `{ "tools": [{ name, command, args 或 startCommand, mcp? }] }` 增加自定义 MCP；路径覆盖写工作区 `.cyber/tool-paths.json` 或 `reverse_tool` 的 `tool_paths` 参数 |
-| Swarm 蜂群 | `createAgentSession` 自研 worker + 黑板 | 基于 Pi Roam 内置 **Subagents**（`pi__subagents__tools__spawn` 嵌套调用，`scope: "main"` 仅顶层主会话可派发）+ 纯 `BlackboardIndex` 在 `ExecutionEnv` 持久化黑板；子代理通过 Code Mode 调用 `mcp__cyber_board` 命名空间工具（`board_post`/`board_claim`/`board_release`/`board_query`/`board_delta`）；MCP 只读与 worker 范围/静态护栏由 hook 强制执行 |
-| 审批与交互 UI | TUI Console/Selector/表单、`Alt+C`/`Alt+R` | React + Elanor：`Cyber session` 主视图、`SessionParts` 侧栏、Header chip、Composer HUD/补全、Requests 卡片 + Inbox、`toolCard`；Cmd+K 命令支持快捷键自定义 |
-
-### 开发与测试
-
-要求 Node 26（Pi Roam 1.12 的运行时版本）：
-
-```bash
-npm install --ignore-scripts
-# 若 esbuild 二进制未生成，执行一次：node node_modules/esbuild/install.js
-
-# 编辑 skills/*/SKILL.md 或 extensions/*/tools.json 后重新生成内嵌资源：
-npm run assets:roam
-
-npm run format       # Biome（覆盖 Pi Roam 新代码，不重排经典代码）
-npm run check        # tsc 全量类型检查 + Biome --error-on-warnings + pi-roam plugin check
-
-npm test             # 经典 Pi 测试（58 个）
-npm run test:roam    # Pi Roam 服务端/环境/护栏/MCP/worker/Swarm 测试
-# 浏览器组件测试（本机有 Chrome/Chromium，可用 CHROMIUM_BIN 指定路径）：
-CHROMIUM_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm run test:roam:page
-```
-
-说明：`package.json` 的 `overrides` 将 `@earendil-works/pi-schema` 固定为 `1.12.0`，避免本地开发安装经典 `pi-agent-core@1.5.x` 时把旧版 `pi-schema@1.5.2` 提升到根目录造成同一进程出现两个 schema 实例。`peerDependenciesMeta` 把两端宿主 peer 均设为可选，避免交叉拉取。
+| 模式与工作区状态 | `globalThis` + `pi.events` 广播 | 会话级 `CyberSessionKind` v2（`cyber` + `gui` 两个 `thingValue` 持久化），互不串号；类型版本经 `Kind.evolve` 平滑升级无需迁移 |
+| 会话与工作区绑定 | `SessionManager` JSONL + `ctx.switchSession` | 原生 `moveLocation` / `location`；页面内置 `LocationPicker` 选机器与目录 |
+| 远程 SSH 执行 | `ssh2` 重写内置工具 | 原生 `pi.ssh.host` + 会话 `location` + `ExecutionEnv`（服务端 `reachMachine` 检查 Use 权限） |
+| Scope / Quiet 护栏 | `ctx.ui.confirm` 弹窗 | `ToolTask` `beforeTool` hook + 挂起 `Request`（`CyberBashApproval`）卡片/Inbox 审批 |
+| 逆向 MCP | `pi.registerMcpServer` | 会话级 `RoamMcpPool` 经 `MachineProcesses` 在会话机器启动 stdio 进程，以 `mcp__<server>` Code Mode 命名空间工具暴露 |
+| Swarm | `createAgentSession` worker | LLM 工具走内置 Subagents；GUI 派发走 Durable `createConversation` + `open.submit`（无需主编排对话）；共用 `BlackboardIndex` 黑板与护栏 hooks |
 
 ## 开发
 

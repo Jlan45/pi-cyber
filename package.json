@@ -7,6 +7,7 @@
     "extensions/",
     "src/",
     "roam/",
+    "!roam/test",
     "skills/",
     "prompts/",
     "README.md",
@@ -31,7 +32,9 @@
     "test:roam": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/*.test.ts\"",
     "test:roam:page": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 --test-force-exit \"roam/test/*.test.tsx\"",
     "test:roam:all": "npm run test:roam && npm run test:roam:page",
-    "assets:roam": "node scripts/build-roam-assets.mjs"
+    "assets:roam": "node scripts/sync-roam-core.mjs && node scripts/build-roam-assets.mjs",
+    "test:roam:e2e": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=180000 --test-force-exit \"roam/test/full-gui-browser.test.ts\"",
+    "sync:roam-core": "node scripts/sync-roam-core.mjs"
   },
   "peerDependencies": {
     "@earendil-works/pi-agent-core": "*",

@@ -3,9 +3,9 @@
 import { posix } from "node:path";
 import type { Context } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
-import { formatLocalDateTag, sanitizeWorkspaceName } from "../../src/shared/path-utils.ts";
-import { type CyberScope, defaultScope } from "../../src/shared/scope-core.ts";
-import { type CyberManifest, parseCyberManifest } from "../../src/shared/workspace-model.ts";
+import { formatLocalDateTag, sanitizeWorkspaceName } from "./core/path-utils.ts";
+import { type CyberScope, defaultScope } from "./core/scope-core.ts";
+import { type CyberManifest, parseCyberManifest } from "./core/workspace-model.ts";
 import {
 	copyIntoDirEnv,
 	ensureDirEnv,

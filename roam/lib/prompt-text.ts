@@ -1,6 +1,6 @@
-import { formatDataEnvelopePromptRule, formatNoiseProfilePromptSection } from "../../src/shared/pentest-guard.ts";
-import { type CyberScope, formatScopePromptSection } from "../../src/shared/scope-core.ts";
 import type { CyberMode, CyberStateData } from "../contract.ts";
+import { formatDataEnvelopePromptRule, formatNoiseProfilePromptSection } from "./core/pentest-guard.ts";
+import { type CyberScope, formatScopePromptSection } from "./core/scope-core.ts";
 
 export const CYBER_MODES_LABEL: Record<CyberMode, string> = {
 	off: "未开启",

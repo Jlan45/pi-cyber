@@ -31,6 +31,10 @@ export interface SwarmWorkerBinding {
 	thinkingLevel?: string;
 	status: WorkerRunState;
 	lastReport: string;
+	/** Durable submission id of the initial task for GUI-spawned conversation workers. */
+	submissionId?: string;
+	/** True when spawned directly by the GUI operation loop (plain Durable conversation, no subagent carrier). */
+	guiOwned?: boolean;
 }
 
 export interface SwarmRunRecord {
@@ -51,7 +55,13 @@ export class SwarmRoamRuntime {
 	readonly bus = new RefreshBus();
 	readonly boards = new Map<string, EnvBlackboard>();
 	readonly runs = new Map<string, SwarmRunRecord>();
+	/** Run ids dispatched directly from the GUI operation runner (ownerless Durable workers). */
+	readonly guiRunIds = new Set<string>();
 	readonly byConversation = new Map<string, SwarmWorkerBinding>();
+	/** Remembered sample name per MCP server so GUI cards can show which target it serves. */
+	readonly mcpTargetNames = new Map<string, string>();
+	/** Latest environment check report per MCP server (pool.check spawns a probe without mutating pool entries). */
+	readonly mcpCheckReports = new Map<string, string>();
 	lastWorkspaceDir = "";
 	lastRunId = "";
 

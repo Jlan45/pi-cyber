@@ -1,8 +1,8 @@
 import { posix } from "node:path";
 import type { Context } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
-import { type CyberScope, defaultScope, isNoiseProfile, isScopeEnforcement } from "../../src/shared/scope-core.ts";
 import type { CyberStateData } from "../contract.ts";
+import { type CyberScope, defaultScope, isNoiseProfile, isScopeEnforcement } from "./core/scope-core.ts";
 import { readJsonEnv, writeJsonEnv } from "./env-fs.ts";
 
 export function scopePathOf(workspaceDir: string): string {

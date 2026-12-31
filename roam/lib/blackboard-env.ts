@@ -4,8 +4,8 @@
 import { posix } from "node:path";
 import type { Context } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
-import type { BlackboardQueryFilter } from "../../src/shared/swarm/blackboard-core.ts";
-import { BlackboardIndex, type BlackboardOpResult } from "../../src/shared/swarm/blackboard-core.ts";
+import type { BlackboardQueryFilter } from "./core/blackboard-core.ts";
+import { BlackboardIndex, type BlackboardOpResult } from "./core/blackboard-core.ts";
 import { appendLineEnv, ensureDirEnv, writeJsonEnv, writeTextEnv } from "./env-fs.ts";
 
 type ResEvents = BlackboardOpResult<{ event?: unknown }>;

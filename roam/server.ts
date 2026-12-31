@@ -1,20 +1,41 @@
 // Server side of CyberSessionKind: one thingValue per session's Cyber thing, kept and retired by the base.
 
-import { type Ctx, defineFacet, type PiRoamPrincipal, type Static } from "@earendil-works/pi-roam/v1";
+import { randomUUID } from "node:crypto";
+import { posix } from "node:path";
+import { type Ctx, contribute, defineFacet, type PiRoamPrincipal, type Static } from "@earendil-works/pi-roam/v1";
 import { serveRequestTypes, thingServer } from "@earendil-works/pi-roam/v1/server";
+import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
 import {
 	CyberBashApproval,
 	type CyberEnterInput,
+	CyberGuiData as CyberGuiSchema,
 	CyberScopeApproval,
 	type CyberScopeChange,
 	CyberSessionKind,
-	type CyberStateData,
 	CyberStateData as CyberStateSchema,
+	DEFAULT_CYBER_GUI,
 	DEFAULT_CYBER_STATE,
+	DEFAULT_LEDGER_VIEW,
 } from "./contract.ts";
+import { checkScope } from "./lib/core/scope-core.ts";
+import { writeJsonEnv } from "./lib/env-fs.ts";
+import { readScopeEnv, stateToScope } from "./lib/scope-io.ts";
+import { createMachineKeepGetter, type MachineKeepGetter, machineEnvForGui } from "./lib/server-machine.ts";
+import {
+	addTargetPathEnv,
+	applyFindingActionEnv,
+	ensureEngagementWorkspace,
+	loadLedgerViewEnv,
+	removeTargetPathEnv,
+	renderReportFileEnv,
+	saveScopeMergedEnv,
+	scopeFields,
+	setWorkspaceModeEnv,
+} from "./lib/workspace-ops.ts";
 import { cyberPlugin } from "./plugin.ts";
 
-type StateData = Static<typeof CyberStateData>;
+type StateData = Static<typeof CyberStateSchema>;
+type GuiData = Static<typeof CyberGuiSchema>;
 type EnterArgs = Static<typeof CyberEnterInput>;
 type ScopeArgs = Static<typeof CyberScopeChange>;
 
@@ -24,10 +45,28 @@ const StateValue = cyberPlugin.thingValue(CyberSessionKind, "cyber-state", {
 	empty: DEFAULT_CYBER_STATE,
 });
 
+const GuiValue = cyberPlugin.thingValue(CyberSessionKind, "gui-state", {
+	version: 1,
+	schema: CyberGuiSchema,
+	empty: DEFAULT_CYBER_GUI,
+});
+
+const nowIso = () => new Date().toISOString();
+const cloneGui = (value: GuiData): GuiData => JSON.parse(JSON.stringify(value)) as GuiData;
+const cloneLedger = (value: typeof DEFAULT_LEDGER_VIEW) =>
+	JSON.parse(JSON.stringify(value)) as typeof DEFAULT_LEDGER_VIEW;
+
 export default defineFacet((host, self) => {
 	serveRequestTypes(self, [CyberBashApproval, CyberScopeApproval]);
+
+	let getKeep: MachineKeepGetter | undefined;
+	contribute(host, cyberPlugin.id("server-machine-keep"), (partSelf) => {
+		const handle = partSelf.registry(MachineConnections);
+		getKeep = createMachineKeepGetter(handle);
+	});
+
 	thingServer(host, CyberSessionKind, {
-		values: [StateValue],
+		values: [StateValue, GuiValue],
 		making: async ({ thing, input }, ctx) => {
 			await StateValue.start(
 				thing,
@@ -39,16 +78,26 @@ export default defineFacet((host, self) => {
 				},
 				ctx,
 			);
+			await GuiValue.start(thing, cloneGui(DEFAULT_CYBER_GUI), ctx);
 		},
-		implement: ({ thing, self }) => {
-			const value = StateValue.at(self, thing);
+		implement: ({ thing, workspace, caller, self }) => {
+			const stateVal = StateValue.at(self, thing);
+			const guiVal = GuiValue.at(self, thing);
+			// Read committed values after each transaction and detach to plain JSON (never return draft proxies).
+			const snapshot = () => JSON.parse(JSON.stringify(stateVal.value.value)) as StateData;
 			const change = async (fn: (current: StateData) => StateData, ctx: Ctx<PiRoamPrincipal>) => {
-				await value.update((current) => fn(current), ctx);
-				// Read committed value after the transaction and detach to plain JSON (never return draft proxies).
-				return JSON.parse(JSON.stringify(value.value.value)) as StateData;
+				await stateVal.update((current) => fn(current), ctx);
+				return snapshot();
 			};
+			const changeGui = async (fn: (current: GuiData) => GuiData, ctx: Ctx<PiRoamPrincipal>) => {
+				await guiVal.update((current) => fn(current), ctx);
+			};
+			const envFor = async (machineId: string, ctx: Ctx<PiRoamPrincipal>) =>
+				machineEnvForGui(getKeep, workspace, machineId, caller as never, ctx as never);
+
 			return {
-				cyber: () => value.value,
+				cyber: () => stateVal.value,
+				gui: () => guiVal.value,
 				enter: (args: EnterArgs, ctx: Ctx<PiRoamPrincipal>) =>
 					change(
 						(current) => ({
@@ -97,7 +146,11 @@ export default defineFacet((host, self) => {
 						ctx,
 					),
 				reportSwarm: (
-					args: { runId: string; status: StateData["swarmStatus"]; summary: string },
+					args: {
+						runId: string;
+						status: StateData["swarmStatus"];
+						summary: string;
+					},
 					ctx: Ctx<PiRoamPrincipal>,
 				) =>
 					change(
@@ -109,6 +162,412 @@ export default defineFacet((host, self) => {
 						}),
 						ctx,
 					),
+
+				engageGui: async (args, ctx) => {
+					const machine = args.machine || "local";
+					const { env } = await envFor(machine, ctx);
+					const ensured = await ensureEngagementWorkspace(
+						env,
+						{
+							mode: args.mode,
+							...(args.workspaceDir ? { workspaceDir: args.workspaceDir } : {}),
+							...(args.name ? { name: args.name } : {}),
+							...(args.workspaceRoot ? { workspaceRoot: args.workspaceRoot } : {}),
+							...(args.targetPath ? { targetPath: args.targetPath } : {}),
+						},
+						ctx,
+					);
+					let ledger = cloneLedger(DEFAULT_LEDGER_VIEW);
+					try {
+						ledger = await loadLedgerViewEnv(env, ensured.workspaceDir, ctx);
+					} catch {
+						ledger = cloneLedger(DEFAULT_LEDGER_VIEW);
+					}
+					const targets: StateData["targets"] = ensured.manifest.targets.map((t) => ({
+						name: t.name,
+						kind: t.kind,
+						path: t.path,
+						...(t.sourcePath === undefined ? {} : { sourcePath: t.sourcePath }),
+						addedAt: t.addedAt,
+					}));
+					await change(
+						(current) => ({
+							...current,
+							mode: args.mode,
+							workspaceDir: ensured.workspaceDir,
+							engagementName: ensured.engagementName,
+							machineId: machine,
+							...scopeFields(ensured.scope),
+							targets,
+						}),
+						ctx,
+					);
+					const label = args.mode === "pentest" ? "渗透测试" : "逆向分析";
+					await changeGui(
+						(current) => ({
+							...current,
+							activeTargetPath: ensured.target?.path ?? current.activeTargetPath,
+							ledger,
+							notice: {
+								kind: "ok",
+								text: `已进入「${label}」模式，工作区 ${ensured.engagementName} 就绪`,
+								at: nowIso(),
+							},
+						}),
+						ctx,
+					);
+					return snapshot();
+				},
+
+				setModeGui: async (args, ctx) => {
+					const current = snapshot();
+					if (
+						current.workspaceDir &&
+						(args.mode === "pentest" || args.mode === "reverse" || args.mode === "off")
+					) {
+						const { env } = await envFor(args.machine || current.machineId || "local", ctx);
+						await setWorkspaceModeEnv(env, current.workspaceDir, args.mode, ctx);
+					}
+					return change(
+						(draft) => ({
+							...draft,
+							mode: args.mode,
+							...(args.machine === undefined ? {} : { machineId: args.machine }),
+						}),
+						ctx,
+					);
+				},
+
+				saveScopeGui: async (changeArgs, ctx) => {
+					const current = snapshot();
+					if (current.workspaceDir) {
+						const { env } = await envFor(current.machineId || "local", ctx);
+						const merged = await saveScopeMergedEnv(env, current.workspaceDir, changeArgs, ctx);
+						await change((draft) => ({ ...draft, ...scopeFields(merged) }), ctx);
+					} else {
+						await change(
+							(draft) => ({
+								...draft,
+								...(changeArgs.inScope === undefined ? {} : { inScope: changeArgs.inScope }),
+								...(changeArgs.outOfScope === undefined ? {} : { outOfScope: changeArgs.outOfScope }),
+								...(changeArgs.allowAlways === undefined ? {} : { allowAlways: changeArgs.allowAlways }),
+								...(changeArgs.authorization === undefined ? {} : { authorization: changeArgs.authorization }),
+								...(changeArgs.noiseProfile === undefined ? {} : { noiseProfile: changeArgs.noiseProfile }),
+								...(changeArgs.enforcement === undefined ? {} : { enforcement: changeArgs.enforcement }),
+								...(changeArgs.notes === undefined ? {} : { scopeNotes: changeArgs.notes }),
+							}),
+							ctx,
+						);
+					}
+					await changeGui(
+						(draft) => ({
+							...draft,
+							notice: {
+								kind: "ok",
+								text: "授权范围已保存并同步到 scope.json",
+								at: nowIso(),
+							},
+						}),
+						ctx,
+					);
+					return snapshot();
+				},
+
+				addTargetGui: async (args, ctx) => {
+					const current = snapshot();
+					if (!current.workspaceDir) throw new Error("请先进入工作区后再添加目标");
+					const { env } = await envFor(args.machine || current.machineId || "local", ctx);
+					const entry = await addTargetPathEnv(env, current.workspaceDir, args.targetPath, ctx);
+					const target: StateData["targets"][number] = {
+						name: entry.name,
+						kind: entry.kind,
+						path: entry.path,
+						...(entry.sourcePath ? { sourcePath: entry.sourcePath } : {}),
+						addedAt: entry.addedAt,
+					};
+					await change(
+						(draft) => ({
+							...draft,
+							targets: [...draft.targets.filter((t) => t.path !== entry.path), target].slice(-500),
+						}),
+						ctx,
+					);
+					await changeGui(
+						(draft) => ({
+							...draft,
+							activeTargetPath: entry.path,
+							notice: {
+								kind: "ok",
+								text: `已添加目标 ${entry.name}`,
+								at: nowIso(),
+							},
+						}),
+						ctx,
+					);
+					return snapshot();
+				},
+
+				removeTargetGui: async (args, ctx) => {
+					const current = snapshot();
+					if (current.workspaceDir) {
+						try {
+							const { env } = await envFor(current.machineId || "local", ctx);
+							await removeTargetPathEnv(env, current.workspaceDir, args.path, ctx);
+						} catch {
+							// Manifest absent or not yet written: still remove from session state.
+						}
+					}
+					await change(
+						(draft) => ({
+							...draft,
+							targets: draft.targets.filter((t) => t.path !== args.path),
+						}),
+						ctx,
+					);
+					await changeGui(
+						(draft) => ({
+							...draft,
+							activeTargetPath: draft.activeTargetPath === args.path ? "" : draft.activeTargetPath,
+							notice: {
+								kind: "info",
+								text: "已从登记目标移除（磁盘文件保留）",
+								at: nowIso(),
+							},
+						}),
+						ctx,
+					);
+					return snapshot();
+				},
+
+				setActiveTargetGui: async (args, ctx) => {
+					await changeGui((draft) => ({ ...draft, activeTargetPath: args.path }), ctx);
+					return snapshot();
+				},
+
+				checkTargetGui: async (args, ctx) => {
+					const current = snapshot();
+					let scope = stateToScope(current);
+					if (current.workspaceDir) {
+						const { env } = await envFor(current.machineId || "local", ctx);
+						scope = await readScopeEnv(env, current.workspaceDir, ctx);
+					}
+					const result = checkScope(scope, args.target);
+					const text = result.ok
+						? `允许: "${args.target}" 匹配 ${result.matchedBy ?? "in_scope"}`
+						: `拒绝: ${result.reason}`;
+					await changeGui(
+						(draft) => ({
+							...draft,
+							scopeCheck: {
+								target: args.target,
+								ok: result.ok,
+								text,
+								at: nowIso(),
+							},
+						}),
+						ctx,
+					);
+					return snapshot();
+				},
+
+				refreshLedgerGui: async (args, ctx) => {
+					const current = snapshot();
+					if (!current.workspaceDir) throw new Error("请先进入工作区后再刷新台账");
+					const { env } = await envFor(args.machine || current.machineId || "local", ctx);
+					const ledger = await loadLedgerViewEnv(env, current.workspaceDir, ctx);
+					const verified = ledger.findings.filter((f) => f.status === "verified").length;
+					const candidates = ledger.findings.filter((f) => f.status === "candidate").length;
+					await changeGui(
+						(draft) => ({
+							...draft,
+							ledger: cloneLedger(ledger),
+							notice: {
+								kind: "ok",
+								text: `台账已刷新：资产 ${ledger.assets.length}，已实证 ${verified}，候选 ${candidates}，缺口 ${ledger.coverageGapCount}`,
+								at: nowIso(),
+							},
+						}),
+						ctx,
+					);
+					return snapshot();
+				},
+
+				findingActionGui: async (args, ctx) => {
+					const current = snapshot();
+					if (!current.workspaceDir) throw new Error("请先进入工作区后再操作漏洞记录");
+					const { env } = await envFor(args.machine || current.machineId || "local", ctx);
+					const result = await applyFindingActionEnv(env, current.workspaceDir, args.findingId, args.action, ctx);
+					const ledger = await loadLedgerViewEnv(env, current.workspaceDir, ctx);
+					await changeGui(
+						(draft) => ({
+							...draft,
+							ledger: cloneLedger(ledger),
+							notice: {
+								kind: result.ok ? "ok" : "error",
+								text: result.text,
+								at: nowIso(),
+							},
+						}),
+						ctx,
+					);
+					return snapshot();
+				},
+
+				renderReportGui: async (args, ctx) => {
+					const current = snapshot();
+					if (!current.workspaceDir) throw new Error("请先进入工作区后再生成报告");
+					const { env } = await envFor(args.machine || current.machineId || "local", ctx);
+					const report = await renderReportFileEnv(
+						env,
+						current.workspaceDir,
+						{
+							...(args.outputPath ? { outputPath: args.outputPath } : {}),
+							...(args.author ? { author: args.author } : {}),
+						},
+						ctx,
+					);
+					await changeGui(
+						(draft) => ({
+							...draft,
+							notice: {
+								kind: "ok",
+								text: `报告已生成：${report.path}（已实证 ${report.stats.verified}，候选 ${report.stats.candidate}，覆盖缺口 ${report.stats.gaps}）`,
+								at: nowIso(),
+							},
+						}),
+						ctx,
+					);
+					return snapshot();
+				},
+
+				setToolPathsGui: async (args, ctx) => {
+					const current = snapshot();
+					const cleaned = args.entries
+						.map((e) => ({ key: e.key.trim(), value: e.value.trim() }))
+						.filter((e) => e.key.length > 0 && e.value.length > 0)
+						.slice(0, 60);
+					if (current.workspaceDir) {
+						const flat: Record<string, string> = {};
+						for (const e of cleaned) flat[e.key] = e.value;
+						const { env } = await envFor(current.machineId || "local", ctx);
+						await writeJsonEnv(env, posix.join(current.workspaceDir, ".cyber", "tool-paths.json"), flat, ctx);
+					}
+					await changeGui(
+						(draft) => ({
+							...draft,
+							toolPaths: cleaned,
+							notice: {
+								kind: "ok",
+								text: current.workspaceDir
+									? `已保存 ${cleaned.length} 项工具路径并同步到 tool-paths.json`
+									: `已保存 ${cleaned.length} 项工具路径`,
+								at: nowIso(),
+							},
+						}),
+						ctx,
+					);
+					return snapshot();
+				},
+
+				setCustomMcpsGui: async (args, ctx) => {
+					const current = snapshot();
+					const cleaned = args.entries
+						.map((e) => ({
+							name: e.name.trim(),
+							startCommand: e.startCommand.trim(),
+							timeoutSec: e.timeoutSec,
+							enabled: e.enabled,
+						}))
+						.slice(0, 30);
+					if (current.workspaceDir) {
+						const tools = cleaned
+							.filter((e) => e.enabled && e.name && e.startCommand)
+							.map((e) => ({
+								name: e.name,
+								description: "GUI 自定义 MCP",
+								startCommand: e.startCommand,
+								mcp: { timeout: e.timeoutSec, startupTimeoutSec: 60 },
+							}));
+						const { env } = await envFor(current.machineId || "local", ctx);
+						await writeJsonEnv(env, posix.join(current.workspaceDir, ".cyber", "tools.json"), { tools }, ctx);
+					}
+					await changeGui(
+						(draft) => ({
+							...draft,
+							customMcps: cleaned,
+							notice: {
+								kind: "ok",
+								text: current.workspaceDir
+									? `已保存自定义 MCP 配置并同步到 tools.json`
+									: "已保存自定义 MCP 配置",
+								at: nowIso(),
+							},
+						}),
+						ctx,
+					);
+					return snapshot();
+				},
+
+				setSwarmDefaultsGui: async (args, ctx) => {
+					await changeGui(
+						(draft) => ({
+							...draft,
+							swarmSettings: {
+								maxConcurrency: args.maxConcurrency,
+								defaultModel: args.defaultModel,
+								thinkingLevel: args.thinkingLevel,
+							},
+						}),
+						ctx,
+					);
+					return snapshot();
+				},
+
+				enqueueOp: async (args, ctx) => {
+					const op = {
+						id: `op-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,
+						kind: args.kind,
+						payload: args.payload,
+						createdAt: nowIso(),
+					};
+					await changeGui(
+						(draft) => ({
+							...draft,
+							pendingOps: [...draft.pendingOps, op].slice(-50),
+						}),
+						ctx,
+					);
+					return snapshot();
+				},
+
+				applyWorkerReport: async (report, ctx) => {
+					const done = new Set(report.doneOpIds ?? []);
+					await changeGui(
+						(draft) => ({
+							...draft,
+							...(report.mcpServers === undefined ? {} : { mcpServers: report.mcpServers }),
+							...(report.swarmBoard === undefined ? {} : { swarmBoard: report.swarmBoard }),
+							...(report.ledger === undefined ? {} : { ledger: report.ledger }),
+							...(report.notice === undefined ? {} : { notice: report.notice }),
+							...(report.toolPaths === undefined ? {} : { toolPaths: report.toolPaths }),
+							...(report.activeTargetPath === undefined ? {} : { activeTargetPath: report.activeTargetPath }),
+							pendingOps: draft.pendingOps.filter((op) => !done.has(op.id)),
+						}),
+						ctx,
+					);
+					return snapshot();
+				},
+
+				dismissNotice: async (_args, ctx) => {
+					await changeGui(
+						(draft) => ({
+							...draft,
+							notice: { text: "", kind: "info", at: "" },
+						}),
+						ctx,
+					);
+					return snapshot();
+				},
 			};
 		},
 	});

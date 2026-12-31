@@ -1,11 +1,11 @@
 import type { Context, JsonValue } from "@earendil-works/pi-roam/v1";
 import type { SessionObjects } from "@earendil-works/pi-roam/v1/worker/harness";
 import { Type } from "typebox";
-import { formatScopePromptSection } from "../../src/shared/scope-core.ts";
-import { buildRoamWorkerPrompt, getRoleMeta, isValidRoleForMode } from "../../src/shared/swarm/role-core.ts";
 import type { CyberStateData } from "../contract.ts";
 import type { EnvBlackboard } from "./blackboard-env.ts";
 import { BOARD_NAMESPACE } from "./blackboard-tools.ts";
+import { buildRoamWorkerPrompt, getRoleMeta, isValidRoleForMode } from "./core/role-core.ts";
+import { formatScopePromptSection } from "./core/scope-core.ts";
 import { type CyberHeld, nearestCyber, readCyberState, withCyberEdit } from "./cyber-access.ts";
 import type { SwarmRoamRuntime, SwarmRunRecord, SwarmWorkerBinding } from "./swarm-runtime.ts";
 import { cyberDirectTool, requireEnv, type ToolApiSurface, textReply } from "./tool-kit.ts";

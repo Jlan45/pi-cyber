@@ -6,8 +6,8 @@ import { posix } from "node:path";
 import { gunzipSync } from "node:zlib";
 import type { Context } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
-import { formatLocalDateTag } from "../../src/shared/path-utils.ts";
-import { checkScope, extractHost } from "../../src/shared/scope-core.ts";
+import { formatLocalDateTag } from "./core/path-utils.ts";
+import { checkScope, extractHost } from "./core/scope-core.ts";
 import { appendLineEnv, existsEnv, readJsonEnv, readTextEnv, writeJsonEnv, writeTextEnv } from "./env-fs.ts";
 import { readScopeEnv } from "./scope-io.ts";
 

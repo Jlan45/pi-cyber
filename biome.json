@@ -3,6 +3,6 @@
 	"root": true,
 	"extends": ["@earendil-works/pi-roam/biome.plugin.json"],
 	"files": {
-		"includes": ["roam/**/*.ts", "roam/**/*.tsx"]
+		"includes": ["roam/**/*.ts", "roam/**/*.tsx", "!roam/lib/core"]
 	}
 }
