@@ -11,7 +11,6 @@ import {
 	thingPage,
 	useAction,
 	useCommand,
-	useHeld,
 	useThings,
 	type ViewRoute,
 	workspacePage,
