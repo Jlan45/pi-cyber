@@ -281,8 +281,8 @@ export interface SessionExecutor {
 		conversation: string;
 		text: string;
 		requestId: string;
-	}): Promise<void | { ok: boolean }>;
-	stopConversation(input: { session: string; conversation: string }): Promise<void | { stopped: boolean }>;
+	}): Promise<{ ok: boolean } | undefined>;
+	stopConversation(input: { session: string; conversation: string }): Promise<{ stopped: boolean } | undefined>;
 	/** Archives the session's subagent rows of a run (its planner and workers), once the run is over. */
 	archiveRun(input: { session: string; runId: string }): Promise<void>;
 	/** Archives one worker's subagent row (an intent stopped for good). */
