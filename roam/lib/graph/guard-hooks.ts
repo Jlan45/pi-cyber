@@ -175,7 +175,7 @@ export function makeGraphGuardHooks(deps: GraphGuardDeps) {
 	const runInfoCache = new Map<string, { at: number; info: RunGuardInfo }>();
 	const getRunInfo = async (runId: string, context: Context): Promise<RunGuardInfo | undefined> => {
 		const hit = runInfoCache.get(runId);
-		if (hit && Date.now() - hit.at < 4000) return hit.info;
+		if (hit && Date.now() - hit.at < 2000) return hit.info;
 		if (!deps.runGuardInfo) return undefined;
 		try {
 			const info = await withTimeout(deps.runGuardInfo(runId, context), 4000);

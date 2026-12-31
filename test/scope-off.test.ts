@@ -3,6 +3,7 @@ import { it } from "node:test";
 import { defaultScope } from "../roam/lib/core/scope-core.ts";
 import { evaluatePentestWorkerBashGuard } from "../roam/lib/core/role-core.ts";
 import { outOfScopeAnchorHosts } from "../roam/lib/graph/rules.ts";
+import { mergeScopeOverride } from "../roam/lib/scope-live.ts";
 
 it("scope off switch disables host/anchor blocking; allow_always no longer exempts anchor targets under block", () => {
 	const scope = defaultScope("eng");
@@ -22,4 +23,15 @@ it("scope off switch disables host/anchor blocking; allow_always no longer exemp
 	assert.equal(evaluatePentestWorkerBashGuard({ command: curlCmd, scope: blockScope }).allowed, false);
 	assert.deepEqual(outOfScopeAnchorHosts(blockScope, [ghAsset]), ["github.com"]);
 	assert.deepEqual(outOfScopeAnchorHosts(blockScope, [{ domain: "victim.example.com", ip: "", url: "" }]), []);
+});
+
+it("mergeScopeOverride picks up manual scope.json enforcement edits and ignores invalid JSON", () => {
+	const base = defaultScope("x");
+	base.in_scope = ["in.example.com"];
+	base.enforcement = "confirm";
+	const merged = mergeScopeOverride(base, JSON.stringify({ in_scope: ["in.example.com"], enforcement: "off" }));
+	assert.equal(merged.enforcement, "off");
+	assert.deepEqual(merged.in_scope, ["in.example.com"]);
+	assert.equal(mergeScopeOverride(base, "not json").enforcement, "confirm");
+	assert.equal(mergeScopeOverride(base, null).enforcement, "confirm");
 });

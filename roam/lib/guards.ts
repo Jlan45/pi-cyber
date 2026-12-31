@@ -19,10 +19,11 @@ import {
 } from "./core/pentest-guard.ts";
 import { evaluatePentestWorkerBashGuard, evaluateReverseWorkerBashGuard } from "./core/role-core.ts";
 import { type CyberScope, checkScope, extractHostsFromCommand, isAllowedAlways } from "./core/scope-core.ts";
-import { writeTextEnv } from "./env-fs.ts";
+import { readTextEnv, writeTextEnv } from "./env-fs.ts";
 import { parseGraphRoleMarker } from "./graph/rules.ts";
 import { isMutatingMcpToolName } from "./mcp-rules.ts";
-import { stateToScope } from "./scope-io.ts";
+import { scopePathOf, stateToScope } from "./scope-io.ts";
+import { createRawTextCache, mergeScopeOverride } from "./scope-live.ts";
 import type { SwarmRoamRuntime } from "./swarm-runtime.ts";
 
 const GATE_MEMO = "pi-cyber:bash-gate-ask";
@@ -65,6 +66,20 @@ export interface GuardDeps {
 }
 
 export function makeCyberHooks(deps: GuardDeps) {
+	const readCachedScopeText = createRawTextCache(1500);
+	const liveScopeOf = async (
+		convId: string,
+		base: CyberScope,
+		workspaceDir: string,
+		context: Context,
+	): Promise<CyberScope> => {
+		if (!workspaceDir || !deps.resolveEnv) return base;
+		const text = await readCachedScopeText(workspaceDir, async () => {
+			const env = await deps.resolveEnv?.(convId, context);
+			return env ? readTextEnv(env, scopePathOf(workspaceDir), context) : null;
+		});
+		return mergeScopeOverride(base, text);
+	};
 	const before = hook(ToolTask, {
 		beforeTool: async (
 			call: { name: string; id: string; arguments: JsonValue | Record<string, unknown> },
@@ -102,7 +117,7 @@ export function makeCyberHooks(deps: GuardDeps) {
 
 			// 1) Swarm worker hard guardrails (subScope, quiet, targets/ protection, no dynamic instrumentation).
 			if (worker) {
-				const baseScope: CyberScope = state
+				const baseScopeRaw: CyberScope = state
 					? stateToScope(state)
 					: {
 							engagement: "",
@@ -111,7 +126,9 @@ export function makeCyberHooks(deps: GuardDeps) {
 							out_of_scope: [],
 							notes: "",
 							noise_profile: "balanced",
+							enforcement: "off",
 						};
+				const baseScope = await liveScopeOf(convId, baseScopeRaw, state?.workspaceDir || "", context);
 				const guard =
 					worker.mode === "pentest"
 						? evaluatePentestWorkerBashGuard({
@@ -126,7 +143,7 @@ export function makeCyberHooks(deps: GuardDeps) {
 
 			// 2) Main-session pentest scope & noise guardrails.
 			if (!state || state.mode !== "pentest" || !state.workspaceDir) return undefined;
-			const scope = stateToScope(state);
+			const scope = await liveScopeOf(convId, stateToScope(state), state.workspaceDir, context);
 			const enforcement = scope.enforcement ?? "off";
 			let reason = "";
 			let kind: "scope" | "noise" = "scope";

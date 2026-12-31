@@ -136,8 +136,41 @@ function ScopePanelInner({
 			edit.saveScopeGui({ inScope, outOfScope, allowAlways, authorization, noiseProfile, enforcement, notes }, ctx),
 		);
 
+	const quickModes: Array<{ id: CyberStateData["enforcement"]; label: string; desc: string }> = [
+		{ id: "off", label: "仅作目标（不拦截）", desc: "默认，不做 scope 拦截、不弹审批卡" },
+		{ id: "confirm", label: "confirm · 越界弹确认", desc: "命令越界时弹人工确认卡" },
+		{ id: "block", label: "block · 越界硬拦", desc: "越界命令直接拒绝执行" },
+	];
+
 	return (
 		<div className={styles.col}>
+			<div className={styles.card} data-cyber-enforcement-card="true">
+				<div className={styles.col} style={{ gap: 6 }}>
+					<p className={styles.sectionTitle}>Scope 护栏开关（点击立即生效，无需翻到底部保存）</p>
+					<span className={styles.fieldHint}>
+						当前模式：{enforcement} — scope 的目标清单仍用于提示词与资产归属；只有切到 confirm / block
+						才会按目标外主机拦截。
+					</span>
+					<div className={styles.row} style={{ flexWrap: "wrap" }}>
+						{quickModes.map((m) => (
+							<Button
+								key={m.id}
+								hierarchy={enforcement === m.id ? "primary" : "secondary"}
+								density="compact"
+								disabled={!canEdit || action.pending}
+								title={m.desc}
+								data-cyber-enforcement-mode={m.id}
+								onClick={() => {
+									setEnforcement(m.id);
+									void runEdit((edit, ctx) => edit.saveScopeGui({ enforcement: m.id }, ctx));
+								}}
+							>
+								{m.label}
+							</Button>
+						))}
+					</div>
+				</div>
+			</div>
 			{state.mode !== "pentest" ? (
 				<Banner>当前未处于渗透模式；仍可预先编辑授权范围，进入渗透模式或检查范围时会立即使用这份配置。</Banner>
 			) : null}

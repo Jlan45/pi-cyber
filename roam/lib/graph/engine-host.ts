@@ -6,6 +6,7 @@
 // - Each per-session engine is opened via Self.open and disposed via close, so host close/reload never leaks timers.
 // - All values crossing Chord wire are plain JSON, with undefined optional keys stripped via clean().
 
+import { readFile } from "node:fs/promises";
 import {
 	BACKGROUND_CONTEXT,
 	type Context,
@@ -18,6 +19,7 @@ import {
 	unknown,
 } from "@earendil-works/pi-roam/v1";
 import type { CyberScope } from "../core/scope-core.ts";
+import { mergeScopeOverride } from "../scope-live.ts";
 import type { CreateRunInput, GraphBackend, SessionExecutor, SessionTurnResult } from "./backend.ts";
 import {
 	CyberEngineRpc,
@@ -641,7 +643,27 @@ export function serveCyberGraphRemotesOnServer(host: FacetHost<PiRoamPrincipal>)
 				runGuardInfo: async (args, ctx) => {
 					const run = await backendFor(ctx).getRun({ runId: args.run });
 					if (!run || run.session !== sessionStr) throw forbidden("cyber graph: run 不属于当前会话");
-					return { mode: run.mode, scope: run.scope, workspaceDir: run.workspaceDir };
+					let scope: CyberScope = run.scope;
+					if (run.thing) {
+						try {
+							const tref = await ctx.get(
+								CyberSessionKind.contract,
+								{ workspace: sessionStr as never, thing: run.thing as never },
+								{ readyTimeout: 2000 },
+							);
+							const live = (tref as unknown as { cyber?: { value?: CyberStateData } }).cyber?.value;
+							if (live) scope = stateToScope(live);
+						} catch {
+							// Keep run scope fallback when session thing is not live.
+						}
+					}
+					if (run.workspaceDir) {
+						const raw = await readFile(`${run.workspaceDir.replace(/\/+$/, "")}/scope.json`, "utf8").catch(
+							() => null,
+						);
+						scope = mergeScopeOverride(scope, raw);
+					}
+					return { mode: run.mode, scope, workspaceDir: run.workspaceDir };
 				},
 			};
 		},
