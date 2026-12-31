@@ -633,6 +633,16 @@ it("8. searchTraces 多 token AND 与 excludeNode、getTrace stepIds 与 activit
 	const byConv = await backend.getTrace({ runId, conversation: "trace-conv-a", limit: 100 });
 	assert.ok(byConv.steps.every((s) => s.conversation === "trace-conv-a"));
 	assert.ok(byConv.total >= 2);
+
+	// tail: true returns the newest `limit` steps (still ascending), so a live run can show its latest work.
+	const allTrace = await backend.getTrace({ runId, limit: 500 });
+	const tail2 = await backend.getTrace({ runId, limit: 2, tail: true });
+	assert.equal(tail2.total, allTrace.total);
+	assert.ok(tail2.steps.length <= 2);
+	assert.deepEqual(
+		tail2.steps.map((s) => s.seq),
+		allTrace.steps.slice(-2).map((s) => s.seq),
+	);
 });
 
 it("9. recoverExpiredLeases 过期退回 open 保留会话、超限转 blocked 带 outcome", async () => {

@@ -32,8 +32,9 @@ import {
 	PermissionHint,
 	useHubActions,
 } from "./shared-ui.tsx";
+import { SwarmStepsView } from "./swarm-steps.tsx";
 
-type SubTab = "intents" | "coverage" | "chain" | "traces" | "export";
+type SubTab = "steps" | "intents" | "coverage" | "chain" | "traces" | "export";
 
 type RunControlAction = "pause" | "resume" | "drain" | "stop";
 type IntentControlAction = "pause" | "resume" | "stop" | "retry" | "steer";
@@ -65,6 +66,7 @@ const INTENT_STATE_COLORS: Record<string, { bg: string; fg: string }> = {
 const INTENT_FILTER_OPTIONS = ["all", "open", "running", "paused", "done", "blocked", "exhausted", "stopped"] as const;
 const STAT_KEYS = ["open", "running", "paused", "done", "exhausted", "blocked", "stopped"] as const;
 const SUB_TABS: ReadonlyArray<{ id: SubTab; label: string }> = [
+	{ id: "steps", label: "工作步骤" },
 	{ id: "intents", label: "路径与意图" },
 	{ id: "coverage", label: "覆盖与资产" },
 	{ id: "chain", label: "血缘链与计划" },
@@ -145,7 +147,9 @@ export function SwarmPanel(props: {
 	const [heartbeatSeconds, setHeartbeatSeconds] = useState("120");
 	const [seedText, setSeedText] = useState("");
 
-	const [subTab, setSubTab] = useState<SubTab>("intents");
+	const [subTab, setSubTab] = useState<SubTab>("steps");
+	const [steps, setSteps] = useState<ActivityRow[]>([]);
+	const [stepsTotal, setStepsTotal] = useState(0);
 	const [intentFilter, setIntentFilter] = useState<string>("all");
 	const [intentQuery, setIntentQuery] = useState("");
 	const [manualSummary, setManualSummary] = useState("");
@@ -164,6 +168,8 @@ export function SwarmPanel(props: {
 	const aliveRef = useRef(true);
 	const pollInFlightRef = useRef(false);
 	const loadedSessionRef = useRef<string | null>(null);
+	// Auto-pick a run until the user explicitly chooses "新建/未选择任务" in the run picker.
+	const autoSelectRef = useRef(true);
 
 	const presetId = presetRequest?.id;
 	const presetNonce = presetRequest?.nonce;
@@ -196,11 +202,14 @@ export function SwarmPanel(props: {
 		}
 		const list = Array.isArray(parsed.value) ? (parsed.value as RunRow[]) : [];
 		setRuns(list);
-		const newestRunning = list
+		// Prefer a running run; otherwise show the most recently updated one so its steps stay visible after it ends.
+		const newestRunning = [...list]
 			.filter((r) => r.status === "running")
 			.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
-		if (newestRunning) {
-			setSelectedRunId((prev) => (prev ? prev : newestRunning.id));
+		const newestAny = [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+		const auto = newestRunning ?? newestAny;
+		if (auto) {
+			setSelectedRunId((prev) => (prev ? prev : autoSelectRef.current ? auto.id : ""));
 		}
 	}, [readMethods, runRead, session]);
 
@@ -219,6 +228,24 @@ export function SwarmPanel(props: {
 			if (parsed.value && typeof parsed.value === "object") {
 				setSnapshot(parsed.value as RunSnapshotView);
 			}
+		},
+		[readMethods, runRead],
+	);
+
+	const refreshSteps = useCallback(
+		async (runId: string): Promise<void> => {
+			if (!readMethods || !runId) return;
+			const res = await runRead((ctx) => readMethods.graphGetTrace({ runId, limit: 400, tail: true }, ctx));
+			if (!aliveRef.current || selectedRunRef.current !== runId) return;
+			const parsed = readCallResult(res);
+			if (!parsed.ok) {
+				if (!parsed.busy) setLocalError(parsed.error);
+				return;
+			}
+			const val = parsed.value as { steps?: ActivityRow[]; total?: number } | null;
+			const list = Array.isArray(val?.steps) ? val.steps : [];
+			setSteps(list);
+			setStepsTotal(typeof val?.total === "number" ? val.total : list.length);
 		},
 		[readMethods, runRead],
 	);
@@ -261,6 +288,17 @@ export function SwarmPanel(props: {
 				if (parsed.ok && parsed.value && typeof parsed.value === "object") {
 					setSnapshot(parsed.value as RunSnapshotView);
 				}
+				const stepsRes = await runPoll((ctx) =>
+					readMethods.graphGetTrace({ runId: selectedRunId, limit: 400, tail: true }, ctx),
+				);
+				if (cancelled || !aliveRef.current) return;
+				const stepsParsed = readCallResult(stepsRes);
+				if (stepsParsed.ok && stepsParsed.value && typeof stepsParsed.value === "object") {
+					const val = stepsParsed.value as { steps?: ActivityRow[]; total?: number };
+					const list = Array.isArray(val.steps) ? val.steps : [];
+					setSteps(list);
+					setStepsTotal(typeof val.total === "number" ? val.total : list.length);
+				}
 			} finally {
 				pollInFlightRef.current = false;
 			}
@@ -284,6 +322,7 @@ export function SwarmPanel(props: {
 	const refreshAll = async (runId: string, includeCoverage: boolean) => {
 		await refreshRuns();
 		if (runId) await refreshSnapshot(runId);
+		if (runId) await refreshSteps(runId);
 		if (runId && includeCoverage) await loadCoverage(runId);
 	};
 
@@ -326,8 +365,11 @@ export function SwarmPanel(props: {
 		const val = parsed.value as { runId?: unknown } | null;
 		const newRunId = val && typeof val.runId === "string" ? val.runId : "";
 		if (newRunId) {
+			autoSelectRef.current = true;
 			setSelectedRunId(newRunId);
 			setSnapshot(null);
+			setSteps([]);
+			setStepsTotal(0);
 			setDetailState(null);
 			setExportMd("");
 		}
@@ -599,8 +641,11 @@ export function SwarmPanel(props: {
 						dataAttrs={{ "data-cyber": "graph-run-select" }}
 						value={selectedRunId}
 						onChange={(nextValue) => {
+							autoSelectRef.current = nextValue !== "";
 							setSelectedRunId(nextValue);
 							setSnapshot(null);
+							setSteps([]);
+							setStepsTotal(0);
 							setDetailState(null);
 							setCoverageData(null);
 							setTraceHits(null);
@@ -961,6 +1006,10 @@ export function SwarmPanel(props: {
 						) : null}
 					</div>
 				</div>
+			) : null}
+
+			{subTab === "steps" ? (
+				<SwarmStepsView key={selectedRunId} steps={steps} total={stepsTotal} nodes={snapshot?.nodes ?? []} />
 			) : null}
 
 			{subTab === "intents" ? (

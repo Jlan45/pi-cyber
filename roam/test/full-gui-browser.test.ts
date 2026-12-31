@@ -255,6 +255,11 @@ rl.on("line", (line) => {
 	// 6. Swarm dual-graph console via real browser clicks (pause -> manual intent in frontier -> detail -> stop -> export).
 	await browser.click('[data-cyber-tab="swarm"]');
 	await waitUntil(browser, `!!document.querySelector('[data-cyber="graph-goal-input"]')`, "swarm graph goal input");
+	await waitUntil(
+		browser,
+		`!!document.querySelector('[data-cyber="graph-steps-view"]')`,
+		"swarm steps view is the default sub-tab",
+	);
 	await typeIntoField(browser, '[data-cyber="graph-goal-input"]', "E2E 双图路径遍历测试");
 	await waitUntil(
 		browser,
@@ -271,6 +276,13 @@ rl.on("line", (line) => {
 	await browser.click('[data-cyber="graph-pause-btn"]');
 	await waitUntil(browser, `document.body.textContent?.includes("已暂停")`, "swarm paused via GUI button", 30_000);
 
+	// The steps view is the first sub-tab; the intent list (manual intent input) lives behind "路径与意图".
+	await browser.click('[data-cyber="graph-subtab-intents"]');
+	await waitUntil(
+		browser,
+		`!!document.querySelector('[data-cyber="graph-manual-intent-input"]')`,
+		"intents sub-tab opened",
+	);
 	const manualSummary = "E2E手动路径：验证鉴权与越权分支";
 	await typeIntoField(browser, '[data-cyber="graph-manual-intent-input"]', manualSummary);
 	await waitUntil(

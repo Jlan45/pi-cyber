@@ -80,6 +80,8 @@ export const graphWireMethods = {
 			stepIds: opt(arr(int(), { max: 200 })),
 			limit: opt(int({ min: 1, max: 500 })),
 			offset: opt(int({ min: 0 })),
+			// Take the newest `limit` steps instead of the first `offset`..`offset+limit` ones.
+			tail: opt(bool()),
 		}),
 		out,
 	),

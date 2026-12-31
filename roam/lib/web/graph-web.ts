@@ -1,7 +1,7 @@
 // Pure formatting and filtering helpers for the ARTEX dual-graph swarm panel.
 // No React or runtime imports so this module is directly testable under node:test.
 
-import type { EdgeRow, NodeRow } from "../graph/types.ts";
+import type { ActivityRow, EdgeRow, NodeRow } from "../graph/types.ts";
 
 export const INTENT_STATE_LABELS: Record<string, string> = {
 	open: "待领取",
@@ -153,4 +153,121 @@ export function assetIdsToInput(raw: string): string[] {
 		.map((part) => part.trim())
 		.filter((part) => part.length > 0);
 	return Array.from(new Set(parts));
+}
+
+/** How a trace/activity row reads as one step on the swarm's steps timeline. */
+export type StepIconKind = "planner" | "thought" | "tool" | "state" | "finding" | "user";
+
+export interface ActivityStepDisplay {
+	readonly seq: number;
+	readonly kind: StepIconKind;
+	readonly title: string;
+	readonly description: string;
+	readonly actor: string;
+	readonly state: "done" | "running" | "failed";
+	readonly time: number;
+	readonly tool: string;
+	readonly detail: string;
+	readonly detailRef: string;
+}
+
+function stepActor(step: ActivityRow, node: NodeRow | undefined): string {
+	const worker = String(step.worker ?? "");
+	const slotMatch = /^work#(\d+)$/.exec(worker);
+	const slot = slotMatch ? `Worker ${slotMatch[1]}` : "";
+	const intent = node && node.kind === "intent" ? node : undefined;
+	if (worker === "planner") return intent ? `Planner · 意图 #${intent.num}` : "Planner";
+	if (worker === "user") return "人工";
+	if (intent) return slot ? `${slot} · 意图 #${intent.num}` : `意图 #${intent.num}`;
+	if (node) return `#${node.num} ${node.kind}`;
+	if (slot) return slot;
+	return worker ? worker.slice(0, 24) : "系统";
+}
+
+export function describeActivityStep(step: ActivityRow, nodesById?: ReadonlyMap<string, NodeRow>): ActivityStepDisplay {
+	const node = step.node && nodesById ? nodesById.get(step.node) : undefined;
+	const actor = stepActor(step, node);
+	const kind = String(step.kind ?? "");
+	const summary = String(step.summary ?? "");
+	const failed = step.isError === true;
+	const base = {
+		seq: step.seq,
+		actor,
+		time: step.createdAt,
+		tool: String(step.tool ?? ""),
+		detail: String(step.detail ?? ""),
+		detailRef: String(step.detailRef ?? ""),
+	};
+	if (kind === "round") {
+		return {
+			...base,
+			kind: "planner",
+			title: summary || "Planner 唤醒",
+			description: "服务端引擎唤醒 Planner 规划下一批方向",
+			state: "done",
+		};
+	}
+	if (kind === "text") {
+		const plannerWorker = String(step.worker ?? "") === "planner";
+		if (summary.startsWith("planner:")) {
+			return {
+				...base,
+				kind: "thought",
+				title: "Planner 规划",
+				description: summary.slice("planner:".length).trim(),
+				state: failed ? "failed" : "done",
+			};
+		}
+		if (summary.startsWith("planner turn:")) {
+			return {
+				...base,
+				kind: "thought",
+				title: "Planner 未得到有效回复",
+				description: summary.slice("planner turn:".length).trim(),
+				state: "failed",
+			};
+		}
+		if (summary.startsWith("turn 结束")) {
+			return {
+				...base,
+				kind: "thought",
+				title: "Worker 回合结束",
+				description: summary.replace(/^turn 结束[:：]?\s*/, ""),
+				state: failed ? "failed" : "done",
+			};
+		}
+		return {
+			...base,
+			kind: "thought",
+			title: plannerWorker ? "Planner 上下文" : "Worker 输出",
+			description: summary,
+			state: failed ? "failed" : "done",
+		};
+	}
+	if (kind === "tool_result") {
+		const tool = String(step.tool ?? "").trim() || "工具";
+		const rest = summary.startsWith(tool) ? summary.slice(tool.length).trim() : summary;
+		return {
+			...base,
+			kind: "tool",
+			title: `${tool} 调用`,
+			description: rest,
+			state: failed ? "failed" : "done",
+		};
+	}
+	if (kind === "finding") {
+		return { ...base, kind: "finding", title: "记录漏洞", description: summary, state: failed ? "failed" : "done" };
+	}
+	if (kind === "user" || kind === "hint") {
+		return { ...base, kind: "user", title: "人工介入", description: summary, state: "done" };
+	}
+	// state rows (claims, settlements, facts, goal changes, hints consumed...) and unknown kinds.
+	let state: "done" | "running" | "failed" = "done";
+	if (/认领|请求停止|重试|恢复|开始执行/.test(summary)) state = "running";
+	if (/失败|受阻|blocked|failed|error/i.test(summary)) state = "failed";
+	if (/结算/.test(summary)) {
+		const settledBlocked = /->\s*(blocked|failed|stopped)\b/i.test(summary);
+		state = settledBlocked ? "failed" : "done";
+	}
+	return { ...base, kind: "state", title: summary || "状态更新", description: "", state };
 }

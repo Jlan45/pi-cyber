@@ -205,6 +205,7 @@ export interface GraphBackend {
 		query?: string;
 		limit?: number;
 		offset?: number;
+		tail?: boolean;
 	}): Promise<{ steps: ActivityRow[]; total: number }>;
 	activitySeqRange(input: {
 		runId: string;

@@ -2062,6 +2062,7 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 				query?: string;
 				limit?: number;
 				offset?: number;
+				tail?: boolean;
 			},
 			ctx?: Ctx<PiRoamPrincipal>,
 		) =>
@@ -2084,6 +2085,10 @@ function createStoreImpl(self: StoreSelf<PiRoamPrincipal>): StoreApi {
 				const total = rows.length;
 				const offset = input.offset ?? 0;
 				const limit = input.limit ?? 200;
+				if (input.tail === true) {
+					const start = Math.max(0, total - limit);
+					return { steps: rows.slice(start), total };
+				}
 				return { steps: rows.slice(offset, offset + limit), total };
 			}, ctx ?? BACKGROUND_CONTEXT),
 

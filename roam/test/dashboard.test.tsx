@@ -84,6 +84,9 @@ it("drives workspace engage, mode switch, scope save/check, MCP cards, swarm gra
 		// Swarm dual-graph console renders controls and click-switches sub-tabs without commands.
 		await click(page, '[data-cyber-tab="swarm"]');
 		await waitFor(() => el('[data-cyber="graph-goal-input"]'), { timeout: 10_000 });
+		// Steps view is the first default sub-tab: the official-steps-like timeline card renders right away.
+		await waitFor(() => el('[data-cyber="graph-steps-view"]'), { timeout: 10_000 });
+		el('[data-cyber="graph-subtab-steps"]');
 		await typeInto(page, '[data-cyber="graph-goal-input"]', "验证登录接口与会话安全");
 		assert.ok(el<HTMLTextAreaElement>('[data-cyber="graph-goal-input"]').value.includes("会话安全"));
 		await click(page, '[data-cyber="graph-subtab-coverage"]');

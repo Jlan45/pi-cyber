@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { EdgeRow, IntentOutcome, NodeRow } from "../roam/lib/graph/types.ts";
+import type { ActivityRow, EdgeRow, IntentOutcome, NodeRow } from "../roam/lib/graph/types.ts";
 import {
 	assetIdsToInput,
+	describeActivityStep,
 	buildLineageRows,
 	filterIntentNodes,
 	formatOutcomeBrief,
@@ -229,5 +230,112 @@ describe("assetIdsToInput", () => {
 		assert.deepEqual(assetIdsToInput("a1,a2，a3"), ["a1", "a2", "a3"]);
 		assert.deepEqual(assetIdsToInput("   \n , ， "), []);
 		assert.deepEqual(assetIdsToInput(""), []);
+	});
+});
+
+
+function mkActivity(partial: Partial<ActivityRow> = {}): ActivityRow {
+	return {
+		id: "act-1",
+		run: "run-1",
+		seq: 1,
+		node: "",
+		conversation: "",
+		worker: "planner",
+		kind: "text",
+		tool: "",
+		toolUseId: "",
+		isError: false,
+		summary: "",
+		detail: "",
+		detailRef: "",
+		tokens: 0,
+		createdAt: 1000,
+		...partial,
+	};
+}
+
+describe("describeActivityStep", () => {
+	const nodes = new Map<string, NodeRow>([
+		["node-3", mkNode({ id: "node-3", num: 3, kind: "intent", summary: "扫描登录接口" })],
+	]);
+
+	it("maps planner rounds, thoughts, tool calls and state rows to steps with actors", () => {
+		const round = describeActivityStep(
+			mkActivity({ seq: 1, kind: "round", worker: "planner", summary: "planner 第 2 轮唤醒（心跳巡检）" }),
+			nodes,
+		);
+		assert.equal(round.kind, "planner");
+		assert.equal(round.actor, "Planner");
+		assert.equal(round.state, "done");
+		assert.ok(round.title.includes("第 2 轮"));
+
+		const thought = describeActivityStep(
+			mkActivity({
+				seq: 2,
+				kind: "text",
+				worker: "planner",
+				summary: "planner: 已派发 2 条方向",
+				detail: "已派发 2 条方向\n完整思考…",
+			}),
+			nodes,
+		);
+		assert.equal(thought.kind, "thought");
+		assert.equal(thought.title, "Planner 规划");
+		assert.equal(thought.description, "已派发 2 条方向");
+		assert.ok(thought.detail.includes("完整思考"));
+
+		const failedPlanner = describeActivityStep(
+			mkActivity({ seq: 3, kind: "text", worker: "planner", summary: "planner turn: unanswered (no_model)" }),
+			nodes,
+		);
+		assert.equal(failedPlanner.state, "failed");
+		assert.equal(failedPlanner.kind, "thought");
+
+		const tool = describeActivityStep(
+			mkActivity({
+				seq: 4,
+				kind: "tool_result",
+				worker: "work#1",
+				node: "node-3",
+				tool: "bash",
+				summary: 'bash {"command":"curl -s http://x/login"}',
+				detail: "参数: {}\n\n结果: ok",
+				isError: true,
+			}),
+			nodes,
+		);
+		assert.equal(tool.kind, "tool");
+		assert.equal(tool.title, "bash 调用");
+		assert.equal(tool.actor, "Worker 1 · 意图 #3");
+		assert.equal(tool.state, "failed");
+		assert.equal(tool.tool, "bash");
+
+		const claimed = describeActivityStep(
+			mkActivity({ seq: 5, kind: "state", worker: "work#1", node: "node-3", summary: "认领意图 #3: 扫描登录接口" }),
+			nodes,
+		);
+		assert.equal(claimed.kind, "state");
+		assert.equal(claimed.state, "running");
+		assert.equal(claimed.actor, "Worker 1 · 意图 #3");
+
+		const settled = describeActivityStep(
+			mkActivity({ seq: 6, kind: "state", node: "node-3", summary: "意图 #3 结算 -> done" }),
+			nodes,
+		);
+		assert.equal(settled.state, "done");
+
+		const blocked = describeActivityStep(
+			mkActivity({ seq: 7, kind: "state", node: "node-3", summary: "意图 #3 结算 -> blocked" }),
+			nodes,
+		);
+		assert.equal(blocked.state, "failed");
+
+		const hint = describeActivityStep(
+			mkActivity({ seq: 8, kind: "user", worker: "user", summary: "重点看登录接口" }),
+			nodes,
+		);
+		assert.equal(hint.kind, "user");
+		assert.equal(hint.actor, "人工");
 	});
 });

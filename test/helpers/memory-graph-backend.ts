@@ -920,6 +920,10 @@ export class MemoryGraphBackend implements GraphBackend {
 		);
 		const offset = input.offset ?? 0;
 		const limit = input.limit ?? 200;
+		if (input.tail === true) {
+			const start = Math.max(0, steps.length - limit);
+			return { steps: steps.slice(start).map(copy), total: steps.length };
+		}
 		return { steps: steps.slice(offset, offset + limit).map(copy), total: steps.length };
 	}
 

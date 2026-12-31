@@ -804,6 +804,7 @@ export default defineFacet((host, self) => {
 							...(args.stepIds !== undefined ? { stepIds: args.stepIds } : {}),
 							...(args.limit !== undefined ? { limit: args.limit } : {}),
 							...(args.offset !== undefined ? { offset: args.offset } : {}),
+							...(args.tail !== undefined ? { tail: args.tail } : {}),
 						},
 						ctx,
 					),
