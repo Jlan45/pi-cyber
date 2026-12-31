@@ -248,6 +248,11 @@
 	box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.12);
 }
 
+.selectPositioner {
+	/* Above our modal backdrop/viewport (z-index 1000/1001) so dropdowns inside the workbench modal stay clickable. */
+	z-index: 2000;
+}
+
 .input:disabled,
 .select:disabled,
 .textarea:disabled {

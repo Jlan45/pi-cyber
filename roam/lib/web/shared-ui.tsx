@@ -58,7 +58,7 @@ export function CyberSelect({
 				<Dropdown.Icon />
 			</Dropdown.Trigger>
 			<Dropdown.Portal>
-				<Dropdown.Positioner sideOffset={4}>
+				<Dropdown.Positioner className={styles.selectPositioner} sideOffset={4}>
 					<Dropdown.Popup>
 						<Dropdown.List>
 							{items.map((item) => (
