@@ -1,17 +1,27 @@
 {
   "name": "pi-cyber",
-  "version": "0.1.0",
-  "description": "Modular cybersecurity Pi package with working modes for pentest, reverse engineering, attribution, and remediation.",
+  "version": "0.2.0",
+  "description": "Cybersecurity plugin compatible with both classic Pi (extensions + TUI) and Pi Roam (native kinds, harness tools, React views, subagents and MCP pools).",
   "type": "module",
   "files": [
     "extensions/",
     "src/",
     "skills/",
     "prompts/",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md",
+    "plugin.json",
+    "plugin.ts",
+    "contract.ts",
+    "contract.web.ts",
+    "messages.ts",
+    "server.ts",
+    "worker.ts",
+    "web.tsx"
   ],
   "keywords": [
     "pi-package",
+    "pi-roam-plugin",
     "cybersecurity",
     "pentest",
     "reverse-engineering",
@@ -21,9 +31,15 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/",
-    "check:mcp": "node scripts/check-reverse-mcp.ts"
+    "check:mcp": "node scripts/check-reverse-mcp.ts",
+    "format": "biome check --write .",
+    "check": "npm run typecheck && biome check --error-on-warnings . && pi-roam plugin check .",
+    "test:classic": "node --test tests/",
+    "test:roam": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/*.test.ts\"",
+    "test:roam:page": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 --test-force-exit \"test/*.test.tsx\""
   },
   "peerDependencies": {
+    "@earendil-works/pi-roam": "^1.12.0",
     "@earendil-works/pi-agent-core": "*",
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
@@ -44,11 +60,20 @@
     ]
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@biomejs/biome": "2.3.5",
+    "@earendil-works/pi-roam": "1.12.0",
+    "@types/node": "22.19.19",
     "@types/ssh2": "^1.15.6",
-    "typescript": "^7.0.2"
+    "typescript": "7.1.1-rc"
   },
   "dependencies": {
-    "ssh2": "^1.17.0"
+    "ssh2": "^1.17.0",
+    "typebox": "^1.4.7"
+  },
+  "license": "MIT",
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-roam": {
+      "optional": true
+    }
   }
 }
