@@ -116,19 +116,21 @@ class FakeSessionExecutor implements SessionExecutor {
 		}
 	}
 
-	async steer(input: { session: string; conversation: string; text: string; requestId: string }): Promise<void> {
+	async steer(input: { session: string; conversation: string; text: string; requestId: string }): Promise<{ ok: boolean } | undefined> {
 		this.steerCalls.push({ ...input });
 		const answer = this.steerAnswers.shift() ?? "void";
-		if (answer === "fail") return { ok: false } as unknown as void;
-		if (answer === "ok") return { ok: true } as unknown as void;
+		if (answer === "fail") return { ok: false };
+		if (answer === "ok") return { ok: true };
+		return undefined;
 	}
 
-	async stopConversation(input: { session: string; conversation: string }): Promise<void> {
+	async stopConversation(input: { session: string; conversation: string }): Promise<{ stopped: boolean } | undefined> {
 		this.stopCalls.push({ ...input });
 		const answer = this.stopAnswers.shift() ?? "void";
-		if (answer === "unconfirmed") return { stopped: false } as unknown as void;
+		if (answer === "unconfirmed") return { stopped: false };
 		this.resolvePendingTurns(input.conversation);
-		if (answer === "stopped") return { stopped: true } as unknown as void;
+		if (answer === "stopped") return { stopped: true };
+		return undefined;
 	}
 
 	private resolvePendingTurns(conversation: string): void {
