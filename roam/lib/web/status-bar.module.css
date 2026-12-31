@@ -1,0 +1,25 @@
+/* The Cyber status line under the composer: one wrapping row of chips and quiet text, Elanor tokens only. */
+
+.bar {
+	display: flex;
+	min-inline-size: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.part {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	white-space: nowrap;
+}
+
+.latest {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	min-inline-size: 0;
+	flex: 1 1 8rem;
+}
+
+.error {
+	color: var(--semantic-color-text-negative);
+}

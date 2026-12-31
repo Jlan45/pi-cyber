@@ -55,6 +55,7 @@ import { CyberHomeAppView, CyberHomeTile, CyberNewTaskRailButton } from "./lib/w
 import { CyberHubConnected, CyberHubModal, CyberHubView } from "./lib/web/hub.tsx";
 import type { HubTabId } from "./lib/web/shared-ui.tsx";
 import { SafeBoundary } from "./lib/web/shared-ui.tsx";
+import { CyberStatusBar, useSessionCyberHold } from "./lib/web/status-bar.tsx";
 import { messages } from "./messages.ts";
 import { cyberPlugin } from "./plugin.ts";
 
@@ -137,6 +138,8 @@ export default defineFacet((_host, self) => {
 		}),
 	]);
 
+	// The Cyber status line under the composer (the classic CLI's HUD bar, live): mode, swarm run, evidence, scope.
+	composerPart(self, { slot: "below", part: cyberPlugin.id("status-bar"), component: CyberStatusBar });
 	composerPart(self, {
 		slot: "controls",
 		part: cyberPlugin.id("composer-hub-controls"),
@@ -178,14 +181,6 @@ function CyberThingView({ held, workspace }: FullThingProps) {
 			<CyberHubView held={held} workspace={workspace} session={workspace as unknown as SessionId} />
 		</SafeBoundary>
 	);
-}
-
-function useSessionCyberHold<const R extends Read<typeof CyberSessionKind.contract>>(session: SessionId, read: R) {
-	const workspace = session as unknown as WorkspaceId;
-	const listed = useThings(workspace, { kind: CyberSessionKind });
-	const row = listed.kind === "ready" ? inEffectOf(listed.rows, CYBER_KIND) : undefined;
-	const params = useMemo(() => (row ? { workspace, thing: row.thing } : undefined), [row, workspace]);
-	return useHeld(CyberSessionKind.contract, params, read);
 }
 
 /**
