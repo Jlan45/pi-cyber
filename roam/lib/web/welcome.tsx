@@ -7,7 +7,7 @@ import { LocationPicker, useConversationLocation } from "@earendil-works/pi-roam
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type CyberMode, CyberSessionKind, type GuiEngageInput } from "../../contract.ts";
 import styles from "./cyber-gui.module.css";
-import { Banner, type MachineOption, SafeBoundary } from "./shared-ui.tsx";
+import { Banner, CyberSelect, type MachineOption, SafeBoundary } from "./shared-ui.tsx";
 
 function SessionFolderSeed({
 	session,
@@ -185,26 +185,22 @@ export function WelcomeScreen({
 							)}
 						</SafeBoundary>
 						<div className={styles.row} style={{ marginTop: 4 }}>
-							<select
-								className={styles.select}
+							<CyberSelect
 								style={{ width: 190 }}
-								aria-label="执行机器"
+								ariaLabel="执行机器"
 								value={machineId}
-								onChange={(e) => {
+								onChange={(v) => {
 									touchedMachine.current = true;
-									setMachineId(e.target.value);
+									setMachineId(v);
 								}}
-								data-cyber-welcome-machine
-							>
-								{machineId && !machines.some((m) => m.id === machineId) ? (
-									<option value={machineId}>当前会话机器 ({machineId.slice(0, 8)})</option>
-								) : null}
-								{machines.map((m) => (
-									<option key={m.id} value={m.id}>
-										{m.name}
-									</option>
-								))}
-							</select>
+								dataAttrs={{ "data-cyber-welcome-machine": "" }}
+								options={[
+									...(machineId && !machines.some((m) => m.id === machineId)
+										? [{ value: machineId, label: `当前会话机器 (${machineId.slice(0, 8)})` }]
+										: []),
+									...machines.map((m) => ({ value: m.id, label: m.name })),
+								]}
+							/>
 							<input
 								className={styles.input}
 								style={{ flex: 1, minWidth: 180 }}

@@ -38,6 +38,7 @@ import styles from "./cyber-gui.module.css";
 import {
 	Banner,
 	type CyberHubHeld,
+	CyberSelect,
 	type MachineOption,
 	SafeBoundary,
 	useHubActions,
@@ -503,23 +504,19 @@ export function CyberHomeAppView(_props: AppProps) {
 							) : null}
 						</SafeBoundary>
 						<div className={styles.row} style={{ marginTop: 4 }}>
-							<select
-								className={styles.select}
+							<CyberSelect
 								style={{ width: 200 }}
-								aria-label="执行机器"
+								ariaLabel="执行机器"
 								value={machineId}
-								onChange={(e) => setMachineId(e.target.value)}
-								data-cyber="home-task-machine"
-							>
-								{machineId && !machineOptions.some((m) => m.id === machineId) ? (
-									<option value={machineId}>当前机器 ({machineId.slice(0, 8)})</option>
-								) : null}
-								{machineOptions.map((m) => (
-									<option key={m.id} value={m.id}>
-										{m.name}
-									</option>
-								))}
-							</select>
+								onChange={setMachineId}
+								dataAttrs={{ "data-cyber": "home-task-machine" }}
+								options={[
+									...(machineId && !machineOptions.some((m) => m.id === machineId)
+										? [{ value: machineId, label: `当前机器 (${machineId.slice(0, 8)})` }]
+										: []),
+									...machineOptions.map((m) => ({ value: m.id, label: m.name })),
+								]}
+							/>
 							<input
 								className={styles.input}
 								style={{ flex: 1, minWidth: 200 }}
@@ -596,15 +593,15 @@ export function CyberHomeAppView(_props: AppProps) {
 
 					<div className={styles.label}>
 						<span>创建完成后打开</span>
-						<select
-							className={styles.select}
+						<CyberSelect
 							value={afterOpen}
-							onChange={(e) => setAfterOpen(e.target.value as "cyber" | "session")}
-							data-cyber="home-task-after-open"
-						>
-							<option value="cyber">Cyber 控制台（全屏图控制台 / 证据 / 范围 / MCP）</option>
-							<option value="session">会话聊天页（Coding 会话 + Cyber 侧栏）</option>
-						</select>
+							onChange={(v) => setAfterOpen(v as "cyber" | "session")}
+							dataAttrs={{ "data-cyber": "home-task-after-open" }}
+							options={[
+								{ value: "cyber", label: "Cyber 控制台（全屏图控制台 / 证据 / 范围 / MCP）" },
+								{ value: "session", label: "会话聊天页（Coding 会话 + Cyber 侧栏）" },
+							]}
+						/>
 					</div>
 
 					{localError ? (

@@ -27,6 +27,7 @@ import {
 	Chip,
 	type CyberEditMethods,
 	type CyberHubHeld,
+	CyberSelect,
 	EmptyBox,
 	PermissionHint,
 	useHubActions,
@@ -592,28 +593,27 @@ export function SwarmPanel(props: {
 				</div>
 
 				<div className={styles.row}>
-					<select
-						className={styles.select}
+					<CyberSelect
 						style={{ flex: 1, minWidth: 260 }}
-						aria-label="选择蜂群运行"
-						data-cyber="graph-run-select"
+						ariaLabel="选择蜂群运行"
+						dataAttrs={{ "data-cyber": "graph-run-select" }}
 						value={selectedRunId}
-						onChange={(e) => {
-							setSelectedRunId(e.target.value);
+						onChange={(nextValue) => {
+							setSelectedRunId(nextValue);
 							setSnapshot(null);
 							setDetailState(null);
 							setCoverageData(null);
 							setTraceHits(null);
 							setExportMd("");
 						}}
-					>
-						<option value="">新建/未选择任务</option>
-						{runs.map((r) => (
-							<option key={r.id} value={r.id}>
-								{`[${r.status}] ${r.goal.slice(0, 40)} (#${r.roundNo}/${r.id.slice(-6)})`}
-							</option>
-						))}
-					</select>
+						options={[
+							{ value: "", label: "新建/未选择任务" },
+							...runs.map((r) => ({
+								value: r.id,
+								label: `[${r.status}] ${r.goal.slice(0, 40)} (#${r.roundNo}/${r.id.slice(-6)})`,
+							})),
+						]}
+					/>
 					<Button
 						density="compact"
 						hierarchy="secondary"
@@ -638,30 +638,30 @@ export function SwarmPanel(props: {
 				</label>
 
 				<div className={styles.gridNarrow}>
-					<label className={styles.label}>
+					<div className={styles.label}>
 						<span>模式</span>
-						<select
-							className={styles.select}
-							data-cyber="graph-mode-select"
+						<CyberSelect
+							dataAttrs={{ "data-cyber": "graph-mode-select" }}
 							value={mode}
-							onChange={(e) => setMode(e.target.value === "reverse" ? "reverse" : "pentest")}
-						>
-							<option value="pentest">pentest（渗透）</option>
-							<option value="reverse">reverse（逆向）</option>
-						</select>
-					</label>
-					<label className={styles.label}>
+							onChange={(v) => setMode(v === "reverse" ? "reverse" : "pentest")}
+							options={[
+								{ value: "pentest", label: "pentest（渗透）" },
+								{ value: "reverse", label: "reverse（逆向）" },
+							]}
+						/>
+					</div>
+					<div className={styles.label}>
 						<span>停止模式</span>
-						<select
-							className={styles.select}
-							data-cyber="graph-stopmode-select"
+						<CyberSelect
+							dataAttrs={{ "data-cyber": "graph-stopmode-select" }}
 							value={stopMode}
-							onChange={(e) => setStopMode(e.target.value === "goal_met" ? "goal_met" : "exhaust_frontier")}
-						>
-							<option value="exhaust_frontier">穷尽路径（exhaust_frontier）</option>
-							<option value="goal_met">目标达成（goal_met）</option>
-						</select>
-					</label>
+							onChange={(v) => setStopMode(v === "goal_met" ? "goal_met" : "exhaust_frontier")}
+							options={[
+								{ value: "exhaust_frontier", label: "穷尽路径（exhaust_frontier）" },
+								{ value: "goal_met", label: "目标达成（goal_met）" },
+							]}
+						/>
+					</div>
 					<label className={styles.label}>
 						<span>并发 Worker 数（1-16）</span>
 						<input
@@ -1430,20 +1430,19 @@ export function SwarmPanel(props: {
 													: "无前置依赖"}
 											</div>
 										</div>
-										<select
-											className={styles.select}
+										<CyberSelect
 											style={{ width: 150 }}
-											aria-label={`Todo 状态 ${todo.title}`}
-											data-cyber="graph-todo-status"
-											data-todo-id={todo.id}
+											ariaLabel={`Todo 状态 ${todo.title}`}
+											dataAttrs={{ "data-cyber": "graph-todo-status", "data-todo-id": todo.id }}
 											disabled={!canEdit}
 											value={todo.status}
-											onChange={(e) => void changeTodoStatus(todo.id, e.target.value as TodoStatus)}
-										>
-											<option value="pending">pending 待办</option>
-											<option value="in_progress">in_progress 进行中</option>
-											<option value="completed">completed 已完成</option>
-										</select>
+											onChange={(v) => void changeTodoStatus(todo.id, v as TodoStatus)}
+											options={[
+												{ value: "pending", label: "pending 待办" },
+												{ value: "in_progress", label: "in_progress 进行中" },
+												{ value: "completed", label: "completed 已完成" },
+											]}
+										/>
 									</div>
 								);
 							})}

@@ -398,14 +398,19 @@ rl.on("line", (line) => {
 	await typeIntoField(browser, '[data-cyber="home-task-name"]', "home-entry-session-e2e");
 	await typeIntoField(browser, '[data-cyber="home-task-folder"]', homeParent);
 	await browser.evaluate(`(() => {
-		const sel = document.querySelector('[data-cyber="home-task-after-open"]');
-		if (!sel) return false;
-		const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
-		setter.call(sel, "session");
-		sel.dispatchEvent(new Event("change", { bubbles: true }));
+		const trigger = document.querySelector('[data-cyber="home-task-after-open"]');
+		if (!trigger) return false;
+		trigger.click();
 		return true;
 	})()`);
-	await new Promise((r) => setTimeout(r, 200));
+	await new Promise((r) => setTimeout(r, 400));
+	await browser.evaluate(`(() => {
+		const item = document.querySelector('[data-cyber-option="session"]');
+		if (!item) return false;
+		item.click();
+		return true;
+	})()`);
+	await new Promise((r) => setTimeout(r, 300));
 	await waitUntil(
 		browser,
 		`(() => { const b = document.querySelector('[data-cyber="home-task-submit"]'); return b && !b.disabled; })()`,

@@ -2,7 +2,7 @@ import { Button } from "@earendil-works/elanor-react";
 import { useState } from "react";
 import type { CyberStateData } from "../../contract.ts";
 import styles from "./cyber-gui.module.css";
-import { Banner, type CyberHubHeld, useHubActions } from "./shared-ui.tsx";
+import { Banner, type CyberHubHeld, CyberSelect, useHubActions } from "./shared-ui.tsx";
 
 interface ListEditorProps {
 	readonly title: string;
@@ -207,46 +207,46 @@ function ScopePanelInner({
 			<div className={styles.card}>
 				<p className={styles.sectionTitle}>护栏策略</p>
 				<div className={styles.gridNarrow}>
-					<label className={styles.label}>
+					<div className={styles.label}>
 						<span>授权状态 authorization</span>
-						<select
-							className={styles.select}
+						<CyberSelect
 							value={authorization}
 							disabled={!canEdit}
-							onChange={(e) => setAuthorization(e.target.value as CyberStateData["authorization"])}
-						>
-							<option value="explicit">explicit — 已获明确授权</option>
-							<option value="assumed">assumed — 推定授权（需谨慎）</option>
-							<option value="unknown">unknown — 未确认授权</option>
-						</select>
-					</label>
-					<label className={styles.label}>
+							onChange={(v) => setAuthorization(v as CyberStateData["authorization"])}
+							options={[
+								{ value: "explicit", label: "explicit — 已获明确授权" },
+								{ value: "assumed", label: "assumed — 推定授权（需谨慎）" },
+								{ value: "unknown", label: "unknown — 未确认授权" },
+							]}
+						/>
+					</div>
+					<div className={styles.label}>
 						<span>噪音档位 noise_profile</span>
-						<select
-							className={styles.select}
+						<CyberSelect
 							value={noiseProfile}
 							disabled={!canEdit}
-							onChange={(e) => setNoiseProfile(e.target.value as CyberStateData["noiseProfile"])}
-						>
-							<option value="quiet">quiet — 低噪音（慢速/单线程）</option>
-							<option value="balanced">balanced — 均衡（默认）</option>
-							<option value="aggressive">aggressive — 高并发（需确认）</option>
-						</select>
-					</label>
-					<label className={styles.label}>
+							onChange={(v) => setNoiseProfile(v as CyberStateData["noiseProfile"])}
+							options={[
+								{ value: "quiet", label: "quiet — 低噪音（慢速/单线程）" },
+								{ value: "balanced", label: "balanced — 均衡（默认）" },
+								{ value: "aggressive", label: "aggressive — 高并发（需确认）" },
+							]}
+						/>
+					</div>
+					<div className={styles.label}>
 						<span>Scope 作用模式 enforcement</span>
-						<select
-							className={styles.select}
+						<CyberSelect
 							value={enforcement}
 							disabled={!canEdit}
-							onChange={(e) => setEnforcement(e.target.value as CyberStateData["enforcement"])}
-						>
-							<option value="off">off — 仅作为目标声明（默认，不做 scope 拦截）</option>
-							<option value="confirm">confirm — 越界人工确认审批</option>
-							<option value="block">block — 硬拦截</option>
-							<option value="prompt-only">prompt-only — 仅提示约束</option>
-						</select>
-					</label>
+							onChange={(v) => setEnforcement(v as CyberStateData["enforcement"])}
+							options={[
+								{ value: "off", label: "off — 仅作为目标声明（默认，不做 scope 拦截）" },
+								{ value: "confirm", label: "confirm — 越界人工确认审批" },
+								{ value: "block", label: "block — 硬拦截" },
+								{ value: "prompt-only", label: "prompt-only — 仅提示约束" },
+							]}
+						/>
+					</div>
 				</div>
 				<label className={styles.label}>
 					<span>授权说明 notes</span>

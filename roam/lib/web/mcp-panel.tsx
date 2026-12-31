@@ -8,6 +8,7 @@ import {
 	BUILTIN_MCP_NAMES,
 	Chip,
 	type CyberHubHeld,
+	CyberSelect,
 	mcpNamespace,
 	StatusBadge,
 	targetBasename,
@@ -142,24 +143,20 @@ export function McpPanel({ held }: { readonly held: CyberHubHeld }) {
 					{gui.pendingOps.length > 0 ? <Chip>后台队列 {gui.pendingOps.length} 个任务执行中…</Chip> : null}
 				</div>
 				<div className={styles.row}>
-					<label className={styles.label} style={{ flex: 1, minWidth: 200 }}>
+					<div className={styles.label} style={{ flex: 1, minWidth: 200 }}>
 						<span>启动 / 重载使用的目标样本</span>
-						<select
-							className={styles.select}
+						<CyberSelect
 							value={effectiveTarget}
-							onChange={(e) => setChosenTarget(e.target.value)}
-							data-cyber-mcp-target
-						>
-							{state.targets.length === 0 ? (
-								<option value="">未指定目标（部分工具如 rizin 可稍后打开）</option>
-							) : null}
-							{state.targets.map((t) => (
-								<option key={t.path} value={t.name}>
-									{t.name} ({t.path})
-								</option>
-							))}
-						</select>
-					</label>
+							onChange={setChosenTarget}
+							dataAttrs={{ "data-cyber-mcp-target": "" }}
+							options={[
+								...(state.targets.length === 0
+									? [{ value: "", label: "未指定目标（部分工具如 rizin 可稍后打开）" }]
+									: []),
+								...state.targets.map((t) => ({ value: t.name, label: `${t.name} (${t.path})` })),
+							]}
+						/>
+					</div>
 					{activeTarget ? (
 						<Button
 							density="compact"

@@ -10,6 +10,7 @@ import {
 	Banner,
 	Chip,
 	type CyberHubHeld,
+	CyberSelect,
 	type HubTabId,
 	modeLabel,
 	StatusBadge,
@@ -128,24 +129,18 @@ export function OverviewPanel({
 								onChange={(e) => setEngageName(e.target.value)}
 							/>
 						</label>
-						<label className={styles.label}>
+						<div className={styles.label}>
 							<span>执行机器</span>
-							<select
-								className={styles.select}
+							<CyberSelect
 								value={effectiveMachine}
-								onChange={(e) => setMachineId(e.target.value)}
-								data-cyber-inline-machine
-							>
-								<option value="local">本机默认环境 (local)</option>
-								{machines
-									.filter((m) => m.id !== "local")
-									.map((m) => (
-										<option key={m.id} value={m.id}>
-											{m.name}
-										</option>
-									))}
-							</select>
-						</label>
+								onChange={setMachineId}
+								dataAttrs={{ "data-cyber-inline-machine": "" }}
+								options={[
+									{ value: "local", label: "本机默认环境 (local)" },
+									...machines.filter((m) => m.id !== "local").map((m) => ({ value: m.id, label: m.name })),
+								]}
+							/>
+						</div>
 					</div>
 					<label className={styles.label}>
 						<span>新建目录的父目录（workspaceRoot）</span>

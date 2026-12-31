@@ -1,13 +1,84 @@
-import { Stack } from "@earendil-works/elanor-react";
+import { Dropdown, Stack } from "@earendil-works/elanor-react";
 import type { Context, SessionId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import type { Location } from "@earendil-works/pi-roam/v1/harness";
-import { type ThingViewProps, useAction, useComponent, useThings } from "@earendil-works/pi-roam/v1/web";
+import { type ThingViewProps, useAction, useComponent, usePopup, useThings } from "@earendil-works/pi-roam/v1/web";
 import { LocationPicker, useConversationLocation, useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
-import { Component, type ReactNode, useMemo } from "react";
+import { Component, type CSSProperties, type ReactNode, useMemo } from "react";
 import type { CyberSessionKind, CyberStateData } from "../../contract.ts";
 import { makeOp, type QueuedOpInput } from "../op-types.ts";
 import styles from "./cyber-gui.module.css";
+
+export type CyberSelectOption = {
+	readonly value: string;
+	readonly label: string;
+	readonly disabled?: boolean;
+};
+
+/** Accessible dropdown built on the host's Elanor Dropdown (Base UI Select): popup is portaled so long option
+ *  labels are never clipped by the trigger width or by a modal's overflow. */
+export function CyberSelect({
+	value,
+	options,
+	onChange,
+	disabled = false,
+	ariaLabel,
+	dataAttrs,
+	style,
+}: {
+	readonly value: string;
+	readonly options: readonly CyberSelectOption[];
+	readonly onChange: (value: string) => void;
+	readonly disabled?: boolean;
+	readonly ariaLabel?: string;
+	readonly dataAttrs?: Readonly<Record<string, string>>;
+	readonly style?: CSSProperties;
+}) {
+	const popup = usePopup();
+	const items = useMemo(() => {
+		const list: CyberSelectOption[] = [...options];
+		if (!list.some((o) => o.value === value)) {
+			list.unshift({ value, label: value === "" ? "未选择" : value });
+		}
+		return list;
+	}, [options, value]);
+	return (
+		<Dropdown.Root<string>
+			items={items}
+			value={value}
+			open={popup.open}
+			onOpenChange={popup.onOpenChange}
+			onValueChange={(next) => {
+				if (next !== null && String(next) !== value) onChange(String(next));
+			}}
+			disabled={disabled}
+		>
+			<Dropdown.Trigger aria-label={ariaLabel} disabled={disabled} style={style} {...(dataAttrs ?? {})}>
+				<Dropdown.Value />
+				<Dropdown.Icon />
+			</Dropdown.Trigger>
+			<Dropdown.Portal>
+				<Dropdown.Positioner sideOffset={4}>
+					<Dropdown.Popup>
+						<Dropdown.List>
+							{items.map((item) => (
+								<Dropdown.Item
+									key={item.value}
+									value={item.value}
+									disabled={item.disabled === true}
+									data-cyber-option={item.value}
+								>
+									<Dropdown.ItemText>{item.label}</Dropdown.ItemText>
+									<Dropdown.ItemIndicator />
+								</Dropdown.Item>
+							))}
+						</Dropdown.List>
+					</Dropdown.Popup>
+				</Dropdown.Positioner>
+			</Dropdown.Portal>
+		</Dropdown.Root>
+	);
+}
 
 export type CyberHubHeld = ThingViewProps<typeof CyberSessionKind, readonly ["cyber", "gui"]>["held"];
 export type CyberEditMethods = NonNullable<CyberHubHeld["can"]["edit"]>;
