@@ -1168,8 +1168,9 @@ test("18. 心跳巡检：worker 在跑且图没有变化时不再唤起 planner 
 	};
 	const started = await engine.startRun(makeRunInput({ maxWorkers: 1, heartbeatSeconds: 1, seedIntents: [{ summary: "慢任务" }] }));
 	await waitFor(async () => exec.turnCalls.length >= 2, 3000, "planner 首轮与 worker 首轮都已提交");
-	for (const c of exec.openCalls) if (c.role === "planner") plannerConvs.add(c.conversation);
-	const plannerConv = [...plannerConvs][0]!;
+	// The planner's conversation is the one its first turn ran in (the executor opens it before that turn).
+	const plannerConv = exec.turnCalls[0]!.conversation;
+	plannerConvs.add(plannerConv);
 	const plannerTurns = () => exec.turnCalls.filter((c) => c.conversation === plannerConv).length;
 	const before = plannerTurns();
 	await new Promise((r) => setTimeout(r, 3500));
