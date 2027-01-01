@@ -1200,14 +1200,23 @@ export class CyberGraphEngine {
 		let first = true;
 		let consecutivePlannerFails = 0;
 		let observedNotifyVersion = this.notifyVersion(runId);
+		// What a planner round reacts to: events drained, hints, and the counts of facts, findings and intents. A
+		// heartbeat with none of these changed since the last round asks the model nothing (it only counts toward
+		// convergence); a run whose facts and findings stop growing while nothing is open or running has stalled and
+		// converges rather than asking the planner for directions that keep landing blocked.
+		let lastSignature = "";
+		let lastProgressSignature = "";
+		let stalledRounds = 0;
 		while (!this.signal().aborted) {
 			try {
 				const beforeWait = await this.backend.getRun({ runId });
 				if (!beforeWait || TERMINAL_RUN_STATUSES.has(beforeWait.status)) return;
 				const heartbeatMs = Math.max(50, beforeWait.heartbeatSeconds * 1000);
 
-				if (first || this.notifyVersion(runId) !== observedNotifyVersion) {
-					first = false;
+				if (this.notifyVersion(runId) !== observedNotifyVersion) {
+					// woken by an event
+				} else if (first) {
+					// the first round runs at once
 				} else {
 					const reason = await this.waitForWake(runId, heartbeatMs);
 					if (reason === "abort" || this.signal().aborted) return;
@@ -1262,6 +1271,43 @@ export class CyberGraphEngine {
 					continue;
 				}
 
+				const signature = JSON.stringify({
+					facts: overview.counts.facts,
+					findings: overview.counts.findings,
+					open: overview.counts.open,
+					running: overview.counts.running,
+					done: overview.counts.done + overview.counts.exhausted,
+					hints: overview.activeHints.length,
+					goals: overview.goals.map((g) => g.state),
+				});
+				// With work under way and nothing changed since the last round, a heartbeat asks the model nothing: the
+				// workers' own events wake the planner when they settle. An empty frontier is always put to the planner
+				// (only it knows whether directions remain); when its rounds keep landing blocked without a new fact or
+				// finding, the run has stalled and converges.
+				const quiet = overview.counts.open === 0 && overview.counts.running === 0;
+				const nothingNew = !first && drainedTriggers.length === 0 && signature === lastSignature && !quiet;
+				if (nothingNew) continue;
+				first = false;
+				lastSignature = signature;
+				const progressSignature = `${overview.counts.facts}/${overview.counts.findings}`;
+				if (progressSignature !== lastProgressSignature) {
+					lastProgressSignature = progressSignature;
+					stalledRounds = 0;
+				} else if (quiet) {
+					stalledRounds += 1;
+					if (stalledRounds >= 4) {
+						await this.backend.updateRun({
+							runId,
+							patch: {
+								status: "done",
+								completedAt: Date.now(),
+								note: "连续多轮没有新事实或新漏洞（新方向均未能推进），收敛结束；可手动 add_intent 重开方向",
+							},
+						});
+						this.notifyRun(runId);
+						return;
+					}
+				}
 				const roundNo = run.roundNo + 1;
 				run = (await this.backend.updateRun({ runId, patch: { roundNo } })) ?? { ...run, roundNo };
 				overview = await this.backend.overview({ runId, triggerIds: drainedTriggers });
@@ -1344,6 +1390,10 @@ export class CyberGraphEngine {
 				}
 
 				if (!plannerTurnOk) {
+					// A failed round changed nothing: the next one must run (not count as an idle heartbeat), so the
+					// failure path below, not the idle convergence, decides the run's fate.
+					lastSignature = "";
+					stalledRounds = 0;
 					// A conversation with no model can never answer; retrying burns rounds and hides the real cause.
 					if (/^no_model\b/i.test(plannerFailReason)) {
 						await this.backend.updateRun({
@@ -1359,7 +1409,7 @@ export class CyberGraphEngine {
 					}
 					consecutivePlannerFails += 1;
 					this.log(
-						`planner turn failed (${consecutivePlannerFails}/5) on run ${runId}; keeping hints and backoff retry`,
+						`planner turn failed (${consecutivePlannerFails}/5) on run ${runId}: ${plannerFailReason.slice(0, 200)}; keeping hints and backoff retry`,
 					);
 					if (consecutivePlannerFails >= 5) {
 						await this.backend.updateRun({

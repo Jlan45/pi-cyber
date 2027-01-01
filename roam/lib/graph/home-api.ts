@@ -58,6 +58,10 @@ export function serveCyberHomeTasksOnServer(host: FacetHost<PiRoamPrincipal>): v
 		(_params, _principal, _admitted, self) => {
 			const store = self.get(CyberGraphStore, {}) as unknown as {
 				listRuns: (args: { input: unknown }, ctx: Context) => Promise<unknown>;
+				updateRun: (
+					args: { input: { runId: string; patch: Record<string, unknown> } },
+					ctx: Context,
+				) => Promise<unknown>;
 			};
 			return {
 				list: async (args, ctx) => {
@@ -79,8 +83,31 @@ export function serveCyberHomeTasksOnServer(host: FacetHost<PiRoamPrincipal>): v
 									{ readyTimeout: 1500 },
 								)) as unknown as { cyber?: { value: unknown } };
 								if (!ref.cyber?.value) continue;
-							} catch {
-								continue; // Caller has no access to this task's Cyber thing.
+							} catch (error) {
+								// No access, or the session is gone: a run still marked running in a session that no longer
+								// exists has no engine behind it and is stopped here, so it stops counting as live work.
+								const gone = /not found|no such|unknown|does not exist|missing/i.test(String(error));
+								if (r.status === "running" && gone) {
+									try {
+										await store.updateRun(
+											{
+												input: {
+													runId: r.id,
+													patch: {
+														status: "stopped",
+														paused: false,
+														completedAt: Date.now(),
+														note: "会话已删除，运行停止",
+													},
+												},
+											},
+											ctx,
+										);
+									} catch {
+										// stays as it is
+									}
+								}
+								continue;
 							}
 						}
 						out.push({

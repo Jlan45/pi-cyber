@@ -1148,3 +1148,32 @@ test("17. setWorkers 运行中调整并发：run 记录新数量并补齐 worker
 	await assert.rejects(() => engine.runControl({ runId: started.runId, action: "setWorkers" }), /maxWorkers/);
 	await waitFor(async () => (await backend.getRun({ runId: started.runId }))?.status === "done", 6000, "三个意图跑完");
 });
+
+test("18. 心跳巡检：worker 在跑且图没有变化时不再唤起 planner 模型（只有事件/变动才唤醒）", async (t) => {
+	const backend = new MemoryGraphBackend();
+	const exec = new FakeSessionExecutor();
+	const engine = makeEngine(backend, exec);
+	t.after(async () => {
+		for (const pending of [...exec.pendingTurns]) {
+			pending.resolve({ status: "unanswered", reason: "aborted", detail: "test dispose", text: "" });
+		}
+		await engine.dispose();
+	});
+	// The planner's conversation answers at once; the worker's turn stays pending, so the run has work under way and
+	// nothing changes for several heartbeats.
+	const plannerConvs = new Set<string>();
+	exec.handler = async (input) => {
+		if (plannerConvs.has(input.conversation)) return { status: "done", reason: "done", detail: "", text: "" };
+		return await new Promise<SessionTurnResult>((resolve) => exec.pendingTurns.push({ conversation: input.conversation, text: input.text, resolve }));
+	};
+	const started = await engine.startRun(makeRunInput({ maxWorkers: 1, heartbeatSeconds: 1, seedIntents: [{ summary: "慢任务" }] }));
+	await waitFor(async () => exec.turnCalls.length >= 2, 3000, "planner 首轮与 worker 首轮都已提交");
+	for (const c of exec.openCalls) if (c.role === "planner") plannerConvs.add(c.conversation);
+	const plannerConv = [...plannerConvs][0]!;
+	const plannerTurns = () => exec.turnCalls.filter((c) => c.conversation === plannerConv).length;
+	const before = plannerTurns();
+	await new Promise((r) => setTimeout(r, 3500));
+	assert.equal(plannerTurns(), before, "三次心跳期间没有新变动，planner 不应被唤醒");
+	const run = await backend.getRun({ runId: started.runId });
+	assert.equal(run?.status, "running", "run 仍在运行");
+});
